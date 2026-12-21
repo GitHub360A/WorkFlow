@@ -22627,7 +22627,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     ':is(.wbs-modal-btn.wbs-modal-ok,.wbs-account-note-footer .primary,.wbs-sess-bbtn.active,.wbs-sess-done,.wbs-acc-switch.armed,.wbs-token-stats-search,.wbs-growth-task-action,.wbs-auto-normal-actions .wbs-auto-pick-btn,.wbs-update-btn,.wbs-credit-rotation-switch,.wbs-auto-discovery-head-actions [data-auto-discovery-guide]):hover:not(:disabled){background:var(--wb-button-primary-bg-hover,var(--wb-button-primary-bg,#2a2a2e));border-color:var(--wb-button-primary-bg-hover,var(--wb-button-primary-bg,#2a2a2e));color:var(--wb-button-primary-fg,#fff);opacity:1}',
     ':is(.wbs-modal-btn.wbs-modal-ok,.wbs-account-note-footer .primary,.wbs-sess-bbtn.active,.wbs-sess-done,.wbs-acc-switch.armed,.wbs-token-stats-search,.wbs-growth-task-action,.wbs-auto-normal-actions .wbs-auto-pick-btn,.wbs-update-btn,.wbs-credit-rotation-switch,.wbs-auto-discovery-head-actions [data-auto-discovery-guide]):disabled{background:var(--wb-button-primary-bg-disabled,color-mix(in srgb,var(--wb-button-primary-bg,#141416) 25%,transparent));border-color:var(--wb-button-primary-bg-disabled,color-mix(in srgb,var(--wb-button-primary-bg,#141416) 25%,transparent));color:var(--wb-button-primary-fg-disabled,var(--wb-button-primary-fg,#fff));opacity:1}',
     // 账号页填满面板剩余空间：少量账号时登录按钮靠底部，长列表仍在列表内滚动。
-    '.wbs-body:has(>[data-pane="account"].active){max-height:none;overflow:hidden}',
+    /* ===== P1-1 设计令牌：8pt 栅格（允许 4px 半步）===== */
+    '.wbs-root,.wbs-panel,.wbs-pane{--wbs-u:8px;--wbs-space-05:4px;--wbs-space-1:8px;--wbs-space-15:12px;--wbs-space-2:16px;--wbs-space-3:24px;--wbs-hit:44px;--wbs-radius-card:14px;--wbs-radius-ctl:10px}',
+    '.wbs-body{padding:var(--wbs-space-2) var(--wbs-space-2) var(--wbs-space-1)}',
+    '.wbs-pane{padding:0}',
+    '.wbs-tabs{padding:var(--wbs-space-1) var(--wbs-space-2) 0;gap:var(--wbs-space-1)}',
+    '.wbs-tab{min-height:var(--wbs-hit);border-radius:var(--wbs-radius-ctl)}',
+    '.wbs-head{padding:var(--wbs-space-2) var(--wbs-space-2) var(--wbs-space-15)}',
+    '.wbs-card{border-radius:var(--wbs-radius-card)}',
+    '.wbs-pcard,.wbs-settings-card{border-radius:var(--wbs-radius-card);padding:var(--wbs-space-15) var(--wbs-space-15)}',
+    '.wbs-modal-btn{min-height:36px;border-radius:var(--wbs-radius-ctl)}',
+    '.wbs-sess-bbtn{min-height:32px;border-radius:var(--wbs-radius-ctl)}',
+    '.wbs-sess-seg-btn,.wbs-auto-review{min-height:32px}',
+    '.wbs-auto-icon,.wbs-btn-close,.wbs-pick-btn,.wbs-fork-button,.wbs-acct-eye,.wbs-acct-icon,.wbs-persona-help,.wbs-persona-dismiss,.wbs-account-name,.wbs-daily-rings,.wbs-auto-textbtn,.wbs-qp-drag,.wbs-qp-icon-btn{position:relative}',
+    '.wbs-auto-icon::after,.wbs-btn-close::after,.wbs-pick-btn::after,.wbs-fork-button::after,.wbs-acct-icon::after,.wbs-acct-eye::after,.wbs-persona-help::after{content:"";position:absolute;inset:-7px;border-radius:14px}',
+    '.wbs-account-name::after,.wbs-daily-rings::after,.wbs-persona-dismiss::after,.wbs-auto-textbtn::after{content:"";position:absolute;inset:-9px;border-radius:12px}',
+    '.wbs-qp-drag::after,.wbs-qp-icon-btn::after{content:"";position:absolute;inset:-7px;border-radius:10px}',
+    '.wbs-sess-auto,.wbs-sess-sync,.wbs-sess-select,.wbs-sess-search-input,.wbs-sess-auto-all{min-height:32px}',    '.wbs-body:has(>[data-pane="account"].active){max-height:none;overflow:hidden}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 

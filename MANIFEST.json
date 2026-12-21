@@ -1,14 +1,14 @@
 {
   "product": "WorkFlow",
-  "version": "1.14.3",
+  "version": "1.14.4",
   "launcher": {
     "name": "WorkFlowLauncher",
-    "version": "1.14.3",
+    "version": "1.14.4",
     "implementation": "scripts/launcher.cmd -> win-launcher.js (native exe not built locally)"
   },
   "daemon": {
-    "version": "1.14.3",
-    "buildId": "local-1.14.3-202612220211",
+    "version": "1.14.4",
+    "buildId": "local-1.14.4-202612220257",
     "file": "scripts/daemon.js"
   },
   "runtime": {
@@ -18,7 +18,7 @@
     "ref": "main",
     "dir": "E:\\workbuddy\\WorkFlow\\build\\src\\expanded\\WorkDaddy-main"
   },
-  "builtAt": "2026-12-22T02:11:49",
+  "builtAt": "2026-12-22T02:57:34",
   "builtBy": "DESKTOP-IJAHMQT",
   "deviations": [
     "本项目为 WorkDaddy（AGPL-3.0）的本地改名衍生版：品牌、脚本名、环境变量前缀(WFSWITCH_)、API 头(x-workflow-token)、数据目录(WorkFlow) 均已更名；未对外分发，不代表官方。",
@@ -30,6 +30,7 @@
     "更新源默认指向上游 WorkDaddy Release（用于版本比较；本机取证 latest=1.13.1）；可用 WFSWITCH_UPDATE_REPO / WFSWITCH_GITEE_REPO 指向自有仓库。",
     "1.14.1：换用自绘 WorkFlow 标志（流程折线 + 节点 + 箭头，靛蓝到青绿），产出 svg/png/ico 三件；关于页 打开官网 指向 https://github.com/GitHub360A/WorkFlow ；更新源默认改指自有仓库。",
     "1.14.2：修正关于页与 /api/about 的仓库链接（原指上游 Ghost64847，点开 404）；gitee 源改为显式启用，避免每次检查必 404 刷日志；更新资产识别便携包命名；关于页 logo 换成本项目自绘标志。",
-    "1.14.3：quota 请求补 API base（自定义 target 不再抹掉 apiHost，无 base 记 reason=no-base 并跳过）；CDP 每次命令 12 秒硬超时并标记 cdp-busy，新增 /api/cdp-health；面板请求 20 秒超时并把忙/超时翻译成一次可见提示。"
+    "1.14.3：quota 请求补 API base（自定义 target 不再抹掉 apiHost，无 base 记 reason=no-base 并跳过）；CDP 每次命令 12 秒硬超时并标记 cdp-busy，新增 /api/cdp-health；面板请求 20 秒超时并把忙/超时翻译成一次可见提示。",
+    "1.14.4：P1-1 页面栅格归一（8pt 栅格、页面边距 16、卡片圆角 14、主控件热区 32/44），并重打 buildId 以带上 1.14.3 的 pendingMs 真实排队时长口径。"
   ]
 }
