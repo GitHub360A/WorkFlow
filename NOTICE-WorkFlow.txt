@@ -1,8 +1,8 @@
 WorkFlow
 Copyright (c) 2026 本地自建衍生版维护者
 
-本程序基于 WorkDaddy（AGPL-3.0）修改而来，属本地技术学习用衍生版：
-  * 不对外分发、不冒充官方、不提供任何商业服务；
+本程序基于 WorkDaddy（AGPL-3.0）修改而来，属个人技术学习用衍生版（源码与便携包发布在本仓库，非官方、不冒充官方）：
+  * 不代表上游作者或 WorkBuddy/CodeBuddy 官方，不提供任何商业服务；
   * 未修改 WorkBuddy/CodeBuddy 官方客户端安装包或数字签名；
   * 原项目版权归其原作者所有，本衍生版同样以 AGPL-3.0 发布。
 
@@ -14,5 +14,6 @@ Copyright (c) 2026 本地自建衍生版维护者
   * 事件前缀：workdaddy: -> workflow:
   * 便携标记：WorkDaddy.portable -> WorkFlow.portable（双判定）
   * 数据目录：%APPDATA%\WorkDaddy -> %APPDATA%\WorkFlow（一次性复制迁移）
-  * 版本：1.14.0；产物 workflow-portable-1.14.0.zip
+  * 版本：1.14.2；产物 workflow-portable-1.14.2.zip
   * 未改动：minWorkDaddyVersion、WorkBuddy/CodeBuddy 标识与路径、客户端指纹
+  * 1.14.2 追加：修正仓库链接、gitee 源显式启用、识别便携包命名、关于页换自绘标志

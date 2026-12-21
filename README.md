@@ -1,12 +1,11 @@
 <h1><img src="docs/images/workflow-app-icon-rounded.svg" alt="" width="40" height="40" align="absmiddle">  WorkFlow</h1>
 
 > [!IMPORTANT]
-> **本目录是 WorkFlow：WorkDaddy 的本地改名衍生版（非官方、不对外分发）。**
-> - 上游：WorkDaddy（AGPL-3.0）。本版仅改动品牌标识、脚本/环境变量前缀（WFSWITCH_）、本地 API 头（x-workflow-token）与数据目录（WorkFlow），未修改官方客户端安装包与签名。
+> **WorkFlow 是 WorkDaddy 的本地改名衍生版：非官方项目，与 WorkDaddy 作者、WorkBuddy 官方均无隶属关系。**
+> - 上游：WorkDaddy（AGPL-3.0）。本项目只改品牌标识、脚本名、环境变量前缀（`WFSWITCH_`）、本地 API 头（`x-workflow-token`）与数据目录（`WorkFlow`），不修改官方客户端安装包或签名。
 > - 兼容保留：`WBSWITCH_*` 环境变量兜底、`x-workdaddy-token` 请求头、`WorkDaddy.portable` 标记、`Start-WorkDaddy.cmd`/`Stop-WorkDaddy.cmd` 转发壳；协议字段 `minWorkDaddyVersion` 与第三方标识 WorkBuddy/CodeBuddy 保持原样。
-> - 数据目录：新装/升级后使用 `%APPDATA%\WorkFlow`；首次启动会把 `%APPDATA%\WorkDaddy` 复制过来（旧目录保留只读留档，不删除）。
-> - 官网/下载地址：https://github.com/GitHub360A/WorkFlow；更新检查按最新 Release 与运行版本实时比较，不缓存判断结果。
-**语言：** [简体中文](README.md) · [English](README_en.md) · [日本語](README_ja.md)
+> - 数据目录：使用 `%APPDATA%\WorkFlow`；首次启动若检测到 `%APPDATA%\WorkDaddy` 会自动复制迁移，迁移完成后旧目录可直接删除（本项目 1.14.2 已验证并清理）。
+> - 官网/下载地址：https://github.com/GitHub360A/WorkFlow ；更新检查按仓库最新 Release 与运行版本实时比较，不缓存判断结果。
 
 > **WorkFlow 是 WorkBuddy 和 CodeBuddy 桌面端增强助手：多账号独立备份、点切即用，跨账号会话迁移、模型管理与自动化任务。WorkBuddy 还支持免打扰、异常中断自动续接、暂存/快捷提示词和五种主题。账号与配置全部留在本机。**
 > 本机回环 CDP 注入 · 不改官方安装包。
@@ -19,12 +18,10 @@ CodeBuddy 支持范围为 **Electron 客户端窗口**；聊天输入区位于�
 ![Node](https://img.shields.io/badge/node-%E2%89%A522.13-green)
 
 > [!NOTE]
-> 本项目是 [babygoton/WorkFlow](https://github.com/babygoton/WorkFlow) 的延续。原作者仓库已被删除，后续维护、自动更新与安装包发布统一迁移到 [Ghost64847/WorkFlow](https://github.com/Ghost64847/WorkFlow)。
->
-> Gitee 镜像：[gitee.com/Ghost47/WorkFlow](https://gitee.com/Ghost47/WorkFlow)（源码与 Release 同步；自动更新会测速优选 GitHub 直连 / GitHub 代理与 Gitee 镜像并自动回退）。
-
-> [!TIP]
-> **WorkFlow QQ 交流群：1140124404** —— 使用答疑、版本更新提醒和问题反馈都可以在群里讨论；Bug 仍然欢迎提交到 GitHub Issue。
+> **本仓库定位**：WorkDaddy 的个人学习用衍生版，仅在本机与自有设备上验证，下载包取自本仓库 Releases。
+> - 源码与发布：https://github.com/GitHub360A/WorkFlow
+> - 版本沿用上游基线号（1.14.x），与上游发版不对应；上游问题请反馈给上游项目。
+> - 更新检查默认只查 GitHub 本仓库；Gitee 镜像需显式设置 `WFSWITCH_GITEE_REPO` 才会启用。
 
 ---
 
@@ -66,16 +63,16 @@ CodeBuddy 支持范围为 **Electron 客户端窗口**；聊天输入区位于�
 
 ## 演示
 
-<img src="docs/images/accounts-light.jpg" width="600">
-<img src="docs/images/accounts-dark.jpg" width="600">
+以下截图取自本仓库 1.14.2 在 WorkBuddy 5.13.2 真机回归时的实际界面（8 页签全部通过）：
 
-<img src="docs/images/grow-plan.png" width="700">
+<img src="docs/images/panel-account.png" width="600" alt="账号页">
+<img src="docs/images/panel-theme.png" width="600" alt="主题页">
 
-![用量统计图](docs/images/usage.png)
+<img src="docs/images/panel-enhance.png" width="600" alt="增强页">
+<img src="docs/images/panel-models.png" width="600" alt="模型页">
 
-![界面预览图](docs/images/pannel-enhance.png)
-![界面预览图](docs/images/pannel-robot.png)
-![界面预览图](docs/images/pannel-theme.png)
+<img src="docs/images/panel-sessions.png" width="600" alt="会话页">
+<img src="docs/images/panel-about.png" width="600" alt="关于页">
 
 ---
 
@@ -94,8 +91,7 @@ CodeBuddy 支持范围为 **Electron 客户端窗口**；聊天输入区位于�
    1. 打开「系统设置 → 隐私与安全性」
    2. 在「WorkFlow 已被阻止」处点 **仍要打开**
    3. 输入开机密码确认
-      ![安装引导](docs/images/install-guide.png)
-
+      
 4. 双击对应的 WorkFlow / CodeDaddy 应用：它会启动本地守护进程，并把面板注入匹配的客户端。macOS 启动器使用本机 Node.js，建议安装 Node.js 22.13 或更新版本。
 
 5. 看到机器人按钮？**搞定**。
@@ -181,7 +177,7 @@ WFSWITCH_PROFILE=codebuddy-cn bash /opt/codedaddy-cn/scripts/systemd-install-lin
 在 Linux 主机上执行：
 
 ```bash
-git clone https://github.com/Ghost64847/WorkFlow.git
+git clone https://github.com/GitHub360A/WorkFlow.git
 cd WorkFlow
 bash scripts/install-linux.sh
 bash scripts/relaunch-with-cdp-linux.sh
@@ -199,7 +195,7 @@ bash scripts/workbuddy-ai-linux.sh relaunch
 ### 从源码运行（开发者）
 
 ```bash
-git clone https://github.com/Ghost64847/WorkFlow.git
+git clone https://github.com/GitHub360A/WorkFlow.git
 cd WorkFlow
 bash scripts/install.sh        # 创建备份目录 + 启动守护进程
 bash scripts/relaunch-with-cdp.sh   # 把 WorkBuddy 切换到调试模式（端口 9222）
@@ -297,7 +293,7 @@ WorkBuddy / CodeBuddy Electron 窗口右下角的机器人按钮 → 弹出面�
 
 #### 提交公开任务
 
-「发现任务」收录 GitHub 和 Gitee 公开仓库中的任务，参考示例仓库 [`Ghost64847/workflow-official-plugin`](https://github.com/Ghost64847/workflow-official-plugin)：
+「发现任务」收录 GitHub 和 Gitee 公开仓库中的任务，参考上游示例仓库（上游项目维护）：
 
 1. 克隆示例仓库，删掉 `tasks/` 目录里不需要的示例任务；
 2. 把自己的自动化任务 JSON 放进 `tasks/` 目录（单个文件不超过 1 MiB，每个仓库最多收录 200 个）；
@@ -346,13 +342,13 @@ WorkBuddy / CodeBuddy Electron 窗口右下角的机器人按钮 → 弹出面�
 
 ## Star History
 
-> Star History 仅统计迁移后的 Ghost64847/WorkFlow；原仓库已删除，历史 Star 无法合并。
+> Star History 统计本仓库 GitHub360A/WorkFlow。
 
-<a href="https://www.star-history.com/?repos=ghost64847%2Fworkflow&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=github360a%2Fworkflow&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ghost64847/workflow&type=date&theme=dark&legend=top-left&v=1.3.1" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ghost64847/workflow&type=date&legend=top-left&v=1.3.1" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ghost64847/workflow&type=date&legend=top-left&v=1.3.1" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=github360a/workflow&type=date&theme=dark&legend=top-left&v=1.3.1" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=github360a/workflow&type=date&legend=top-left&v=1.3.1" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=github360a/workflow&type=date&legend=top-left&v=1.3.1" />
  </picture>
 </a>
 
