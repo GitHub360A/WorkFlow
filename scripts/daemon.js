@@ -711,8 +711,8 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 //         正在使用的账号（含多设备），避免 WorkFlow 与官方客户端交替轮换 refresh
 //         token 互相顶成 revoked；切号前等待进行中的刷新落盘并备份实时登录态。
 // SemVer 2.0.0：PATCH 只放修复；兼容新增功能用 MINOR（1.3.0 起按此执行）。
-const DAEMON_VERSION = '1.14.1';
-const DAEMON_BUILD_ID = 'local-1.14.1-202612220118';
+const DAEMON_VERSION = '1.14.2';
+const DAEMON_BUILD_ID = 'local-1.14.2-202612220127';
 configureAutomationRuntime({version: DAEMON_VERSION, profileId: PROFILE.id, platform: process.platform});
 const automationDiscovery = createAutomationDiscovery({
   // Public source metadata is shared; compatibility and installed tasks stay profile-specific.
@@ -1024,13 +1024,13 @@ async function selectCdpPort(logFn = log) {
  * 写 apply-update.sh 由独立脚本接管替换（运行中的 app 无法自删，必须由外部脚本完成）→ relaunch。
  */
 const UPDATE_REPO = process.env.WFSWITCH_UPDATE_REPO || 'GitHub360A/WorkFlow';
-const GITEE_REPO = process.env.WFSWITCH_GITEE_REPO || 'GitHub360A/WorkFlow';
+const GITEE_REPO = process.env.WFSWITCH_GITEE_REPO || '';
 // 更新源按顺序尝试：GitHub 优先，失败时降级到 Gitee 镜像。检测与下载始终使用
 // 同一个源；下载 URL 只允许从该源的白名单 origin 派生，不信任响应里的任意 URL。
 const UPDATE_SOURCES = [
   { id: 'github', api: `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, downloadRoot: `https://github.com/${UPDATE_REPO}/releases/download` },
   { id: 'gitee', api: `https://gitee.com/api/v5/repos/${GITEE_REPO}/releases/latest`, downloadRoot: `https://gitee.com/${GITEE_REPO}/releases/download` },
-];
+].filter((source) => source.id !== 'gitee' || !!GITEE_REPO);
 const UPDATE_API = UPDATE_SOURCES[0].api; // 首选源（日志/调试兼容保留）
 const UPDATE_CHECK_INTERVAL = 6 * 3600 * 1000; // 每 6 小时检查一次（GitHub 未认证限流 60 次/h）
 const UPDATE_REQ_TIMEOUT = 10000; // 网络超时，超时静默失败不阻塞面板
@@ -1293,7 +1293,8 @@ function selectUpdateAsset(source, rel) {
     new RegExp('^' + packageName + '-' + suffix + '$', 'i').test(asset.name);
   return IS_WIN
     ? (assets.find(a=>matches(a, 'Setup-\\d+\\.\\d+\\.\\d+\\.exe')) ||
-       assets.find(a=>matches(a, '\\d+\\.\\d+\\.\\d+-win64\\.zip')) || null)
+       assets.find(a=>matches(a, '\\d+\\.\\d+\\.\\d+-win64\\.zip')) ||
+       assets.find(a=>new RegExp('^' + packageName + '-portable-\\d+\\.\\d+\\.\\d+\\.zip$','i').test(a.name)) || null)
     : (assets.find(a=>matches(a, '\\d+\\.\\d+\\.\\d+\\.dmg')) || null);
 }
 
@@ -1324,7 +1325,7 @@ function buildUpdateMirrors(candidate, candidates) {
   const github = same.find((item) => item.source && item.source.id === 'github');
   const gitee = same.find((item) => item.source && item.source.id === 'gitee');
   const githubRoot = (UPDATE_SOURCES.find((source) => source.id === 'github') || {}).downloadRoot || '';
-  const giteeRoot = (UPDATE_SOURCES.find((source) => source.id === 'gitee') || {}).downloadRoot || '';
+  const giteeRoot = GITEE_REPO ? ((UPDATE_SOURCES.find((source) => source.id === 'gitee') || {}).downloadRoot || '') : '';
   const derivedPath = tag && assetName ? '/' + encodeURIComponent(tag) + '/' + encodeURIComponent(assetName) : '';
   const githubUrl = github ? github.dmgUrl : (candidate.source && candidate.source.id === 'github' ? candidate.dmgUrl : (githubRoot && derivedPath ? githubRoot + derivedPath : ''));
   const giteeUrl = gitee ? gitee.dmgUrl : (candidate.source && candidate.source.id === 'gitee' ? candidate.dmgUrl : (giteeRoot && derivedPath ? giteeRoot + derivedPath : ''));
@@ -17119,7 +17120,7 @@ function handleApi(req, res) {
       version: DAEMON_VERSION,
       appVersion: appVersion,
       license: 'AGPL-3.0',
-      repository: 'https://github.com/Ghost64847/WorkFlow',
+      repository: 'https://github.com/GitHub360A/WorkFlow',
       principle: '本机回环 CDP 注入 · 不改官方安装包',
       platform: IS_WIN ? 'Windows 10+（x64）' : IS_MAC ? 'macOS 11+' : 'Linux',
       author: WORKFLOW_INSTALL_NAME,
