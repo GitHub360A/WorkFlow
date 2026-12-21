@@ -327,6 +327,12 @@ function modelQuotaBillableTokens(item) {
 
 function createModelQuotaService(deps) {
   const PROFILE = deps.PROFILE || {};
+  // API base：只接受绝对 http(s) 地址，取不到就整体跳过额度查询，
+  // 避免出现 fetch('/console/...') 这类相对 URL 解析失败。
+  const quotaApiBase = (() => {
+    const raw = String((PROFILE && PROFILE.apiHost) || '').trim();
+    return /^https?:\/\//i.test(raw) ? raw.replace(/\/+$/, '') : '';
+  })();
   const STORE = deps.CREDIT_USAGE_STORE;
   const log = typeof deps.log === 'function' ? deps.log : () => {};
   const now = typeof deps.now === 'function' ? deps.now : () => Date.now();
@@ -344,7 +350,7 @@ function createModelQuotaService(deps) {
     for (const catalogPath of modelQuotaCatalogPaths(PROFILE)) {
       let res;
       try {
-        res = await fetch(`${PROFILE.apiHost}${catalogPath}`, {
+        res = await fetch(`${quotaApiBase}${catalogPath}`, {
           headers: modelQuotaHeaders(token, false),
           signal: AbortSignal.timeout(MODEL_QUOTA_TIMEOUT_MS),
         });
@@ -398,7 +404,7 @@ function createModelQuotaService(deps) {
     const records = [];
     for (let i = 0; i < freeIds.length; i += MODEL_QUOTA_PROGRESS_BATCH_SIZE) {
       const batch = freeIds.slice(i, i + MODEL_QUOTA_PROGRESS_BATCH_SIZE);
-      const res = await fetch(`${PROFILE.apiHost}${MODEL_QUOTA_PROGRESS_PATH}`, {
+      const res = await fetch(`${quotaApiBase}${MODEL_QUOTA_PROGRESS_PATH}`, {
         method: 'POST',
         headers: modelQuotaHeaders(token, true),
         body: JSON.stringify({ models: batch }),
@@ -618,6 +624,10 @@ function createModelQuotaService(deps) {
       return { uid, models: [], account: null, error: (error && error.message) || '账号凭据不可读' };
     }
     if (!token) return { uid, models: [], account: null, error: '账号凭据不可用' };
+    if (!quotaApiBase) {
+      log('[quota] 跳过额度查询：缺少 API base（profile=' + String((PROFILE && PROFILE.id) || '') + '）');
+      return { uid, models: [], account: null, error: '', reason: 'no-base' };
+    }
     const stamp = now();
     // 先同步当前账号最近账单：官方积分会晚到修订，本地账单不刷新会把已用积分算小。
     try {

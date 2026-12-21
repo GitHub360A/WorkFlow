@@ -224,7 +224,7 @@ function applyWorkBuddyTarget(profile, target) {
     authFile: target.authFile || null,
     ...(target.sessionDb ? { sessionDb: target.sessionDb } : {}),
     ...(target.modelsFile ? { modelsFile: target.modelsFile } : {}),
-    apiHost: target.apiHost || '',
+    apiHost: target.apiHost || profile.apiHost || '',
     capabilities: { ...profile.capabilities, ...(target.capabilities || {}) },
     targetHints: [...(target.targetHints || [])],
     binaryNames: target.processNames || [target.processName || path.basename(target.binary)],

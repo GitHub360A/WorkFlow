@@ -3804,6 +3804,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return s ? Array.from(s)[0].toUpperCase() : '?';
   }
 
+  var apiBusyNoticeAt = 0;
   function api(path, opts) {
     opts = opts || {};
     var request = {};
@@ -3815,8 +3816,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     headers['X-WorkFlow-Token'] = WBS_API_TOKEN;
     request.headers = headers;
     delete request.responseType;
+    var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+    var timeoutTimer = 0;
+    if (controller) {
+      request.signal = controller.signal;
+      timeoutTimer = setTimeout(function () { controller.abort(); }, 20000);
+    }
     var response = CAPS.apiTransport === 'cdp' ? window.__wbsApiFetch(path, request, WBS_API_TOKEN) : fetch(API + path, request);
     return response.then(function (r) {
+      if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = 0; }
       if (r.ok && opts.responseType === 'blob') return r.blob().then(function (blob) {
         return { content: blob, mimeType: 'application/octet-stream', count: Number(r.headers.get('X-WorkFlow-Count') || 0) };
       });
@@ -3828,6 +3836,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
         return j;
       });
+    }).catch(function (error) {
+      if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = 0; }
+      var msg = String((error && error.message) || '');
+      if (/abort|busy|渲染线程|超时/i.test(msg)) {
+        var now = Date.now();
+        if (!apiBusyNoticeAt || now - apiBusyNoticeAt > 10000) {
+          apiBusyNoticeAt = now;
+          try { toast('客户端正在生成回复，面板稍后重试', true); } catch (_) {}
+        }
+      }
+      throw error;
     });
   }
 

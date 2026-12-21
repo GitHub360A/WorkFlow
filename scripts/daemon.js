@@ -711,8 +711,8 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 //         正在使用的账号（含多设备），避免 WorkFlow 与官方客户端交替轮换 refresh
 //         token 互相顶成 revoked；切号前等待进行中的刷新落盘并备份实时登录态。
 // SemVer 2.0.0：PATCH 只放修复；兼容新增功能用 MINOR（1.3.0 起按此执行）。
-const DAEMON_VERSION = '1.14.2';
-const DAEMON_BUILD_ID = 'local-1.14.2-202612220127';
+const DAEMON_VERSION = '1.14.3';
+const DAEMON_BUILD_ID = 'local-1.14.3-202612220211';
 configureAutomationRuntime({version: DAEMON_VERSION, profileId: PROFILE.id, platform: process.platform});
 const automationDiscovery = createAutomationDiscovery({
   // Public source metadata is shared; compatibility and installed tasks stay profile-specific.
@@ -3142,6 +3142,8 @@ const cdp = {
   error: null,
   id: 0,
   pending: new Map(),
+  pendingSince: 0,
+  lastBusyAt: 0,
   manualClose: false,
 };
 
@@ -3402,11 +3404,28 @@ async function cdpMouseMove(source, x, y, extra = {}) {
   await cdpSend('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
 }
 
+// 求值守卫：客户端在流式生成时会占满渲染线程，旧实现没有超时，调用方只能静默等死。
+// 这里给每次 CDP 命令 12 秒硬超时，超时判定为 cdp-busy 并记 lastBusyAt，由 /api/cdp-health 暴露。
+const CDP_SEND_TIMEOUT_MS = 12000;
 function cdpSend(method, params = {}, _retry = 0) {
   if (!cdp.ws || cdp.ws.readyState !== 1) return Promise.reject(new Error('CDP 未连接'));
   const id = ++cdp.id;
   return new Promise((resolve, reject) => {
-    cdp.pending.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (!cdp.pending.has(id)) return;
+      cdp.pending.delete(id);
+      if (cdp.pending.size === 0) cdp.pendingSince = 0;
+      cdp.lastBusyAt = Date.now();
+      const err = new Error('客户端正在生成回复，渲染线程繁忙，命令已超时');
+      err.code = 'cdp-busy';
+      reject(err);
+    }, CDP_SEND_TIMEOUT_MS);
+    if (!cdp.pendingSince) cdp.pendingSince = Date.now();
+    cdp.pending.set(id, {
+      at: Date.now(),
+      resolve: (value) => { clearTimeout(timer); resolve(value); },
+      reject: (err) => { clearTimeout(timer); reject(err); },
+    });
     cdp.ws.send(JSON.stringify({ id, method, params }));
   }).catch((e) => {
     // "the tab is inactive"：Electron 窗口失焦/最小化/被遮挡时页面 lifecycle 变 inactive，
@@ -3502,6 +3521,7 @@ async function connectCdp() {
         const p = cdp.pending.get(msg.id);
         if (p) {
           cdp.pending.delete(msg.id);
+          if (cdp.pending.size === 0) cdp.pendingSince = 0;
           msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
         }
         return;
@@ -14781,6 +14801,26 @@ function handleApi(req, res) {
         log('[model-rate-limit] WARN 写入失败: storage-error');
         return json(res, 400, { ok: false, error: error.message });
       }
+    });
+  }
+
+  // CDP 健康度：面板在客户端生成回复被阻塞时拿到明确信号，而不是静默超时。
+  if (req.method === 'GET' && p === '/api/cdp-health') {
+    const pending = cdp.pending ? cdp.pending.size : 0;
+    let oldestAt = 0;
+    if (cdp.pending) {
+      for (const entry of cdp.pending.values()) {
+        if (entry && entry.at && (!oldestAt || entry.at < oldestAt)) oldestAt = entry.at;
+      }
+    }
+    const pendingMs = oldestAt ? Date.now() - oldestAt : 0;
+    return json(res, 200, {
+      ok: true,
+      connected: !!cdp.connected,
+      pending,
+      busy: pending > 0 && pendingMs > 2000,
+      pendingMs,
+      lastBusyAt: cdp.lastBusyAt || 0,
     });
   }
 
