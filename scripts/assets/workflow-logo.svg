@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <!-- WorkFlow 标志：流程折线 + 节点 + 箭头（左靛蓝 → 右青绿） -->
+  <defs>
+    <linearGradient id="wf-flow" x1="150" y1="640" x2="880" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4F46E5"/><stop offset="0.55" stop-color="#3B82F6"/><stop offset="1" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#wf-flow)" stroke-width="72" stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <path d="M205 645 L430 440 H640"/>
+  </g>
+  <circle cx="205" cy="645" r="62" fill="url(#wf-flow)"/>
+  <path d="M636 440 L832 660" stroke="url(#wf-flow)" stroke-width="72" stroke-linecap="round"/>
+  <path d="M742 700 L866 690 L840 568" fill="url(#wf-flow)" stroke="url(#wf-flow)" stroke-width="28" stroke-linejoin="round"/>
+</svg>

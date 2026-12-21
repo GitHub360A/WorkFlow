@@ -1,0 +1,8 @@
+{
+  "portable": true,
+  "product": "WorkDaddy",
+  "version": "1.13.1",
+  "buildId": "local-1.13.1-202612212030",
+  "builtAt": "2026-12-21T20:31:10",
+  "note": "local compatibility build, not for distribution"
+}
