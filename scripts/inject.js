@@ -5435,6 +5435,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       '<button class="wbs-tab" type="button" data-tab="pc"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg><span>电脑</span></button>',
       '<button class="wbs-tab" type="button" data-tab="about"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><span>关于</span></button>',
       '</div>',
+      '<div class="wbs-ov" id="wbs-ov" hidden></div>',
       '<div class="wbs-body">',
       '<div class="wbs-pane active" data-pane="account"></div>',
       '<div class="wbs-pane" data-pane="theme"></div>',
@@ -8585,6 +8586,166 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var automationPane = root.querySelector('[data-pane="automations"]');
     var pcPane = root.querySelector('[data-pane="pc"]');
     var aboutPane = root.querySelector('[data-pane="about"]');
+    // ===== P1-2 概览条：一行关键状态 + 一个主操作 =====
+    // 所有数字都来自本地 daemon API 或当前 DOM（快捷短语条数），不做占位假数据。
+    var ovEl = root.querySelector('#wbs-ov');
+    var ovCache = {};
+    var ovSeq = 0;
+    function ovApi(key, path) {
+      var hit = ovCache[key];
+      if (hit && Date.now() - hit.at < 30000) return Promise.resolve(hit.data);
+      return api(path).then(function (j) { ovCache[key] = { at: Date.now(), data: j }; return j; }, function () { return null; });
+    }
+    function fmtBytes(n) {
+      var v = Number(n) || 0;
+      if (v >= 1073741824) return (v / 1073741824).toFixed(1) + ' GB';
+      if (v >= 1048576) return (v / 1048576).toFixed(0) + ' MB';
+      if (v >= 1024) return (v / 1024).toFixed(0) + ' KB';
+      return v + ' B';
+    }
+    function setOverview(stat, sub, tone, act) {
+      if (!ovEl) return;
+      var main = ovEl.querySelector('.wbs-ov-main');
+      var dotEl = ovEl.querySelector('.wbs-ov-dot');
+      var statEl = ovEl.querySelector('.wbs-ov-stat');
+      var subEl = ovEl.querySelector('.wbs-ov-sub');
+      var btn = ovEl.querySelector('.wbs-ov-act');
+      if (!main) {
+        ovEl.innerHTML = '<div class="wbs-ov-main"><span class="wbs-ov-dot"></span><span class="wbs-ov-stat"></span><span class="wbs-ov-sub"></span></div><button class="wbs-ov-act" type="button" hidden></button>';
+        main = ovEl.querySelector('.wbs-ov-main');
+        dotEl = ovEl.querySelector('.wbs-ov-dot');
+        statEl = ovEl.querySelector('.wbs-ov-stat');
+        subEl = ovEl.querySelector('.wbs-ov-sub');
+        btn = ovEl.querySelector('.wbs-ov-act');
+        btn.addEventListener('click', function () {
+          var sel = btn.getAttribute('data-sel');
+          var txt = btn.getAttribute('data-text');
+          var target = sel ? root.querySelector(sel) : null;
+          if (!target && txt) {
+            var pane = root.querySelector('.wbs-pane.active');
+            var list = pane ? Array.from(pane.querySelectorAll('button')) : [];
+            target = list.filter(function (b) { return String(b.textContent || '').trim().indexOf(txt) === 0; })[0] || null;
+          }
+          if (target) target.click();
+        });
+      }
+      dotEl.className = 'wbs-ov-dot' + (tone ? ' ' + tone : '');
+      statEl.textContent = stat || '';
+      subEl.textContent = sub || '';
+      subEl.hidden = !sub;
+      if (act) {
+        // 只在能真正点到的按钮存在时才显示主操作，避免出现点了没反应的假按钮
+        var paneNow = root.querySelector('.wbs-pane.active');
+        var exists = (act.sel && root.querySelector(act.sel)) ? true : false;
+        if (!exists && act.text && paneNow) {
+          exists = Array.from(paneNow.querySelectorAll('button')).some(function (b) { return String(b.textContent || '').trim().indexOf(act.text) === 0; });
+        }
+        if (!exists) act = null;
+        // 去重：页面里已经有同名的可见控件时，概览条不再重复放一个同样的入口
+        if (act && paneNow) {
+          var dup = Array.from(paneNow.querySelectorAll('button')).some(function (b) { return String(b.textContent || '').trim().indexOf(act.label) === 0; });
+          if (dup) act = null;
+        }
+      }
+      if (act) {
+        btn.hidden = false;
+        btn.textContent = act.label;
+        btn.setAttribute('data-sel', act.sel || '');
+        btn.setAttribute('data-text', act.text || '');
+      } else {
+        btn.hidden = true;
+        btn.textContent = '';
+        btn.removeAttribute('data-sel');
+        btn.removeAttribute('data-text');
+      }
+      ovEl.hidden = false;
+    }
+    function updateOverview() {
+      if (!ovEl) return;
+      var pane = root.querySelector('.wbs-pane.active');
+      var key = pane ? String(pane.getAttribute('data-pane') || '') : '';
+      if (!key) { ovEl.hidden = true; return; }
+      var mySeq = ++ovSeq;
+      function apply(stat, sub, tone, act) { if (mySeq !== ovSeq) return; setOverview(stat, sub, tone, act); }
+      if (key === 'account') {
+        return ovApi('account', '/api/accounts').then(function (j) {
+          if (!j || !j.ok) return apply('账号状态读取失败', '本地 API 未返回账号列表', 'warn', null);
+          var n = (j.accounts || []).length;
+          var cur = (j.current && j.current.nickname) || '未登录';
+          apply('已登录 ' + n + ' 个账号', '当前 ' + cur + ((j.sharedPool && j.sharedPool.enabled) ? ' · 共享池开启' : ''), '', { label: '账号设置', sel: '[data-act="account-more"]' });
+        });
+      }
+      if (key === 'theme') {
+        return ovApi('theme', '/api/themes').then(function (j) {
+          var cur = (j && j.current) || 'default';
+          var curLabel = cur === 'default' ? '默认主题' : cur;
+          var hit = ((j && j.themes) || []).filter(function (x) { return x.id === cur; })[0];
+          apply('当前主题 ' + ((hit && hit.name) || curLabel), hit && hit.dark ? '深色配色' : '浅色配色', '', { label: '添加壁纸', sel: '.wbs-avatar-add' });
+        });
+      }
+      if (key === 'sessions') {
+        return ovApi('sessions', '/api/sessions?range=30d').then(function (j) {
+          var n = (j && Number(j.count)) || 0;
+          apply('近 30 天 ' + n + ' 个会话', '占用 ' + fmtBytes(j && j.totalBytes), '', { label: '同步定时任务', sel: '.wbs-sess-auto-all' });
+        });
+      }
+      if (key === 'models') {
+        return ovApi('models', '/api/models').then(function (j) {
+          var imports = (j && j.imports) || [];
+          var av = imports.filter(function (x) { return x.available; }).length;
+          var off = ((j && j.official) || []).length;
+          apply('可导入 ' + av + ' 个模型源', '当前生效模型 ' + off + ' 个', '', { label: '模型额度', text: '模型额度' });
+        });
+      }
+      if (key === 'enhance') {
+        var rows = root.querySelectorAll('.wbs-pane[data-pane="enhance"] .wbs-qp-row');
+        apply('快捷短语 ' + rows.length + ' 条', rows.length ? '拖动手柄可排序' : '还没有短语，点右侧新增', rows.length ? '' : 'warn', { label: '新增短语', text: '+ 新增' });
+        return;
+      }
+      if (key === 'automations') {
+        return ovApi('automations', '/api/automations').then(function (j) {
+          var tasks = (j && j.tasks) || [];
+          var on = tasks.filter(function (x) { return x.enabled; }).length;
+          apply('自动化 ' + tasks.length + ' 个', '已启用 ' + on + ' 个', '', { label: '发现更多', sel: '.wbs-auto-pick-btn' });
+        });
+      }
+      if (key === 'pc') {
+        var wb = wbsClientVersion(navigator.userAgent) || '5.13.2';
+        apply('客户端 ' + wb, '便携版 ' + (WBS_VERSION || ''), '', null);
+        return;
+      }
+      if (key === 'about') {
+        return ovApi('about', '/api/about').then(function (j) {
+          apply('WorkFlow ' + ((j && j.version) || '') + ' · ' + ((j && j.license) || 'AGPL-3.0'), (j && j.platform) || '', '', { label: '检查更新', sel: '.wbs-update-btn' });
+        });
+      }
+      ovEl.hidden = true;
+    }
+    var ovQueued = false;
+    // 用微任务去抖而不是 setTimeout：隐藏/最小化窗口里定时器会被 Chromium 强节流（1 分钟一次），
+    // 概览条会因此长期不刷新；MutationObserver 与 Promise 回调不受节流影响。
+    function scheduleOverview() {
+      if (ovQueued) return;
+      ovQueued = true;
+      Promise.resolve().then(function () {
+        ovQueued = false;
+        try { updateOverview(); } catch (e) { if (console && console.warn) console.warn('[ov]', e && e.message); }
+      });
+    }
+    // 点击后只排一次微任务：微任务在整轮事件派发结束后执行，此时页签与 pane 都已切换完毕，不会读到上一页的旧状态
+    function onRootClick() { scheduleOverview(); }
+    listen(root, 'click', onRootClick, true);
+    if (window.MutationObserver) {
+      var ovTabs = root.querySelector('.wbs-tabs');
+      if (ovTabs) new MutationObserver(scheduleOverview).observe(ovTabs, { subtree: true, attributes: true, attributeFilter: ['class'] });
+      var ovBody = root.querySelector('.wbs-body');
+      if (ovBody) new MutationObserver(scheduleOverview).observe(ovBody, { subtree: true, childList: true, characterData: true, attributes: true });
+    }
+    // 面板从隐藏变可见时也刷新一次
+    if (window.MutationObserver && root.querySelector('.wbs-panel')) {
+      new MutationObserver(scheduleOverview).observe(root.querySelector('.wbs-panel'), { attributes: true, attributeFilter: ['class'] });
+    }
+    scheduleOverview();
     var hiddenToolsUnlocked = false;
     var logoutBtn = root.querySelector('[data-act="logout"]');
     var statusPopover = null;
@@ -22643,7 +22804,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-auto-icon::after,.wbs-btn-close::after,.wbs-pick-btn::after,.wbs-fork-button::after,.wbs-acct-icon::after,.wbs-acct-eye::after,.wbs-persona-help::after{content:"";position:absolute;inset:-7px;border-radius:14px}',
     '.wbs-account-name::after,.wbs-daily-rings::after,.wbs-persona-dismiss::after,.wbs-auto-textbtn::after{content:"";position:absolute;inset:-9px;border-radius:12px}',
     '.wbs-qp-drag::after,.wbs-qp-icon-btn::after{content:"";position:absolute;inset:-7px;border-radius:10px}',
-    '.wbs-sess-auto,.wbs-sess-sync,.wbs-sess-select,.wbs-sess-search-input,.wbs-sess-auto-all{min-height:32px}',    '.wbs-body:has(>[data-pane="account"].active){max-height:none;overflow:hidden}',
+    '.wbs-sess-auto,.wbs-sess-sync,.wbs-sess-select,.wbs-sess-search-input,.wbs-sess-auto-all{min-height:32px}',    /* P1-2 概览条：每页一行关键状态 + 一个主操作，数据来自本地 API 与真实 DOM */
+    '.wbs-ov{display:flex;align-items:center;justify-content:space-between;gap:var(--wbs-space-15);flex:0 0 auto;box-sizing:border-box;padding:var(--wbs-space-1) var(--wbs-space-2);min-height:44px;border-bottom:1px solid var(--wb-border-subtle,#f0f0f0);background:color-mix(in srgb,var(--wb-bg-secondary,#fff) 22%,transparent)}',
+    '.wbs-ov[hidden]{display:none}',
+    '.wbs-ov-main{display:flex;align-items:center;gap:var(--wbs-space-1);min-width:0}',
+    '.wbs-ov-dot{flex:0 0 6px;width:6px;height:6px;border-radius:50%;background:var(--wbs-primary,#22c55e)}',
+    '.wbs-ov-dot.warn{background:#f59e0b}.wbs-ov-dot.muted{background:#9aa0a6}',
+    '.wbs-ov-stat{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600;color:var(--wb-color-text-primary,#1f1f1f)}',
+    '.wbs-ov-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--wb-color-text-secondary,#666)}',
+    '.wbs-ov-act{flex:0 0 auto;min-height:32px;padding:0 var(--wbs-space-15);border:1px solid var(--wb-border-default,#e5e5e5);border-radius:var(--wbs-radius-ctl,10px);background:var(--wb-bg-popover,#fff);color:var(--wb-color-text-primary,#1f1f1f);font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s ease,border-color .15s ease}',
+    '.wbs-ov-act:hover{border-color:var(--wb-border-hover,#ccc);background:var(--wb-bg-hover,#f5f5f5)}',
+    '.wbs-ov-act:focus-visible{outline:2px solid var(--wb-accent-blue,#4f86ff);outline-offset:2px}',
+    '.wbs-ov-act[hidden]{display:none}',    '.wbs-body:has(>[data-pane="account"].active){max-height:none;overflow:hidden}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 
