@@ -711,8 +711,8 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 //         正在使用的账号（含多设备），避免 WorkFlow 与官方客户端交替轮换 refresh
 //         token 互相顶成 revoked；切号前等待进行中的刷新落盘并备份实时登录态。
 // SemVer 2.0.0：PATCH 只放修复；兼容新增功能用 MINOR（1.3.0 起按此执行）。
-const DAEMON_VERSION = '1.14.12';
-const DAEMON_BUILD_ID = 'local-1.14.12-202612221345';
+const DAEMON_VERSION = '1.14.13';
+const DAEMON_BUILD_ID = 'local-1.14.13-202612221414';
 configureAutomationRuntime({version: DAEMON_VERSION, profileId: PROFILE.id, platform: process.platform});
 const automationDiscovery = createAutomationDiscovery({
   // Public source metadata is shared; compatibility and installed tasks stay profile-specific.

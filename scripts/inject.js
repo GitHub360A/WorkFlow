@@ -8737,12 +8737,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         });
       }
       if (key === 'theme') {
-        return ovApi('theme', '/api/themes').then(function (j) {
-          var cur = (j && j.current) || 'default';
-          var list = (j && j.themes) || [];
+        return Promise.all([
+          ovApi('theme', '/api/themes'),
+          ovApi('theme-mask', '/api/mask'),
+          ovApi('theme-blur', '/api/blur'),
+          ovApi('theme-rot', '/api/wallpaper-rotation'),
+        ]).then(function (arr) {
+          var j = arr[0] || {}, jm = arr[1] || {}, jb = arr[2] || {}, jr = arr[3] || {};
+          var cur = j.current || 'default';
+          var list = j.themes || [];
           var hit = list.filter(function (x) { return x.id === cur; })[0];
           var name = (hit && hit.name) || (cur === 'default' ? '默认主题' : cur);
-          apply('当前主题 ' + name, hit && hit.dark ? '深色配色' : '浅色配色', '', { label: '添加壁纸', sel: '.wbs-avatar-add' }, '主题 ' + name);
+          var maskPct = Math.round((Number(jm.opacity) || 0) * 100);
+          var blurPx = Math.round(Number(jb.blur) || 0);
+          var rotText = jr.paused ? '轮换已暂停'
+            : (jr.mode === 'random' ? ('轮换 每 ' + (Number(jr.intervalMinutes) || 10) + ' 分钟') : '轮换 手动');
+          var detail = '蒙版 ' + maskPct + '% · 模糊 ' + blurPx + 'px · ' + rotText;
+          apply('当前主题 ' + name, detail, '', { label: '添加壁纸', sel: '.wbs-avatar-add' }, '主题 ' + name);
         });
       }
       if (key === 'sessions') {
@@ -23152,6 +23163,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-sess-menu-item>svg{flex:0 0 auto;width:15px;height:15px;margin-top:2px}',
     '.wbs-sess-menu-text{display:flex;flex-direction:column;gap:2px;min-width:0;line-height:1.25}',
     '.wbs-sess-menu-hint{font-style:normal;font-size:11.5px;line-height:1.4;color:var(--wb-icon-tertiary,#999)}',
+    /* P2-2（1.14.13）：主题页内容层——壁纸缩略图 16:9 + 当前项勾选、分组标题层级 */
+    '.wbs-pane[data-pane="theme"] .wbs-wp-thumb{aspect-ratio:16/9;border-radius:10px;overflow:hidden}',
+    '.wbs-pane[data-pane="theme"] .wbs-wp{border-radius:10px}',
+    '.wbs-pane[data-pane="theme"] .wbs-wp.active{box-shadow:0 0 0 2px var(--wb-button-primary-bg,rgba(0,0,0,.9)) inset}',
+    '.wbs-pane[data-pane="theme"] .wbs-wp.active .wbs-wp-badge{display:none}',
+    '.wbs-pane[data-pane="theme"] .wbs-wp.active::after{content:"";position:absolute;top:5px;right:5px;width:18px;height:18px;border-radius:9px;background:var(--wb-button-primary-bg,#111);box-shadow:0 1px 3px rgba(0,0,0,.25)}',
+    '.wbs-pane[data-pane="theme"] .wbs-wp.active::before{content:"";position:absolute;top:10px;right:9px;width:8px;height:4px;border-left:1.6px solid var(--wb-button-primary-fg,#fff);border-bottom:1.6px solid var(--wb-button-primary-fg,#fff);transform:rotate(-45deg);z-index:2}',
+    '.wbs-pane[data-pane="theme"] .wbs-wallpaper-label,.wbs-pane[data-pane="theme"] .wbs-blur-label{font-size:13px;font-weight:600;letter-spacing:.15px}',
+    '.wbs-pane[data-pane="theme"] .wbs-mask-row{margin-top:14px}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 
