@@ -23076,6 +23076,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-pane[data-pane="theme"] > .wbs-pcard > .wbs-pcard-title{margin-bottom:10px;font-size:14px;font-weight:600;letter-spacing:.2px}',
     '.wbs-pane[data-pane="theme"] > .wbs-pcard > .wbs-theme-takeover-row > .wbs-pcard-title{margin-bottom:0;font-size:14px;font-weight:600;letter-spacing:.2px}',
     '.wbs-pane[data-pane="theme"] > .wbs-pcard > .wbs-avatar-row{gap:12px}',
+    /* P2-1 第四站（1.14.11）：电脑页热区与节奏 + 关于页主卡/小卡分层 */
+    '.wbs-pane[data-pane="pc"] > .wbs-pcard > .wbs-pcard-title{margin-bottom:10px;font-size:14px;font-weight:600;letter-spacing:.2px}',
+    '.wbs-pane[data-pane="pc"] > .wbs-pcard > .wbs-sleep-modes{display:flex;flex-direction:column;gap:8px;margin-bottom:0}',
+    '.wbs-pane[data-pane="pc"] .wbs-sleep-mode{min-height:44px;padding:10px 12px;border-radius:10px}',
+    '.wbs-pane[data-pane="pc"] .wbs-sleep-mode-name{font-size:13px;font-weight:600}',
+    '.wbs-pane[data-pane="pc"] .wbs-sleep-mode-hint{font-size:12px;line-height:1.45}',
+    '.wbs-pane[data-pane="about"] > .wbs-about-hero{padding:16px;flex:0 0 auto}',
+    '.wbs-pane[data-pane="about"] > .wbs-settings-card{padding:12px 14px;flex:0 0 auto}',
+    '.wbs-pane[data-pane="about"] .wbs-client-temp-card > .wbs-pcard-title{margin-bottom:10px;font-size:14px;font-weight:600}',
+    '.wbs-pane[data-pane="about"] .wbs-language-card .wbs-theme-seg{margin-bottom:0}',
+    /* 账号页小热区补强（本轮审计暴露：不再提醒 23px、眼睛图标 22px） */
+    '.wbs-pane[data-pane="account"] .wbs-persona-dismiss{min-height:32px;min-width:56px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px}',
+    '.wbs-pane[data-pane="account"] .wbs-persona-help{min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}',
+    '.wbs-pane[data-pane="account"] .wbs-acct-eye{min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}',
+    '.wbs-pane[data-pane="account"] .wbs-acct-io{min-width:32px;min-height:32px}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 

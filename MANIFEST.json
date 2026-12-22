@@ -1,14 +1,14 @@
 {
   "product": "WorkFlow",
-  "version": "1.14.10",
+  "version": "1.14.11",
   "launcher": {
     "name": "WorkFlowLauncher",
-    "version": "1.14.10",
+    "version": "1.14.11",
     "implementation": "scripts/launcher.cmd -> win-launcher.js (native exe not built locally)"
   },
   "daemon": {
-    "version": "1.14.10",
-    "buildId": "local-1.14.10-202612221146",
+    "version": "1.14.11",
+    "buildId": "local-1.14.11-202612221259",
     "file": "scripts/daemon.js"
   },
   "runtime": {
@@ -18,7 +18,7 @@
     "ref": "main",
     "dir": "E:\\workbuddy\\WorkFlow\\build\\src\\expanded\\WorkDaddy-main"
   },
-  "builtAt": "2026-12-22T11:46:44",
+  "builtAt": "2026-12-22T13:00:08",
   "builtBy": "DESKTOP-IJAHMQT",
   "deviations": [
     "本项目为 WorkDaddy（AGPL-3.0）的本地改名衍生版：品牌、脚本名、环境变量前缀(WFSWITCH_)、API 头(x-workflow-token)、数据目录(WorkFlow) 均已更名；未对外分发，不代表官方。",
@@ -37,6 +37,7 @@
     "1.14.7：列表页统一空态卡片（图形位 + 一句人话 + 真实主按钮），加载态改骨架条。",
     "1.14.8：P2-1 卡片化第一站——模型/自动化拆出独立小卡，主卡统一外壳与间距。",
     "1.14.9：P2-1 第二站——增强/会话 卡内边距统一 16、分区间距统一 12。",
-    "1.14.10：P2-1 第三站——账号页工具区/人格提示/账号卡包成卡区，主题页卡片 padding 统一 16、标题 mb10，低负载卡去重标题。"
+    "1.14.10：P2-1 第三站——账号页工具区/人格提示/账号卡包成卡区，主题页卡片 padding 统一 16、标题 mb10，低负载卡去重标题。",
+    "1.14.11：P2-1 第四站——电脑页休眠选项热区 44 且间距统一，关于页 hero 主卡 16 / 设置卡 12-14 分层，P2-1 全 8 页收口。"
   ]
 }
