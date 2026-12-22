@@ -8805,6 +8805,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         ovQueued = false;
         try { updateOverview(); } catch (e) { if (console && console.warn) console.warn('[ov]', e && e.message); }
         try { wbsPolishEmpty(); } catch (e2) { if (console && console.warn) console.warn('[ov-3]', e2 && e2.message); }
+        try { wbsCardify(); } catch (e3) { if (console && console.warn) console.warn('[ov-4]', e3 && e3.message); }
       });
     }
     function onRootClick() { scheduleOverview(); }
@@ -8833,7 +8834,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       theme: ['添加壁纸']
     };
     var WBS_LOADING_RE = /^(加载中…?|读取中…?|正在读取…?|正在读取设置…?|查询中…?|正在发现…?)$/;
-    var WBS_EMPTY_RE = /^(还没有|暂无|没有找到|没有匹配|未找到|暂未|空空)/;
+    var WBS_EMPTY_RE = /^(当前)?(还没有|还未|暂无|暂未|没有找到|没有匹配|未找到|未添加|没有)/;
     var WBS_EMPTY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 10h8M8 14h5"/></svg>';
     function wbsEsc(s) {
       return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -8896,6 +8897,47 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           }
         }
       } catch (e) { if (console && console.warn) console.warn('[empty]', e && e.message); }
+    }    // ===== P2-1 卡片化收口（1.14.8：模型 / 自动化） =====
+    // 主卡统一外壳；把夹在主卡里的次要信息（模型页小贴士、自动化页会话保留策略）拆成独立小卡。
+    // 注入会因为窗口/页面重连重复执行，所以整个函数必须幂等：先清旧标记，再按选择器找回节点。
+    function wbsCardify() {
+      try {
+        var pane = root.querySelector('.wbs-pane.active');
+        if (!pane) return;
+        var key = String(pane.getAttribute('data-pane') || '');
+        var staleMini = pane.querySelectorAll('[data-wbs-card="mini"]');
+        for (var m = 0; m < staleMini.length; m++) {
+          staleMini[m].classList.remove('wbs-card-main');
+          staleMini[m].removeAttribute('data-wbs-main');
+        }
+        var main = pane.querySelector('.wbs-pcard:not(.wbs-card-mini)');
+        if (main && !main.hasAttribute('data-wbs-main')) {
+          main.classList.add('wbs-card-main');
+          main.setAttribute('data-wbs-main', '1');
+        }
+        function splitOut(sel, id, beforeMain) {
+          var node = pane.querySelector(sel);
+          if (!node) return;
+          if (node.hidden || (node.style && node.style.display === 'none')) return;
+          // 已经在本 id 的小卡里就什么都不做：否则每次刷新都搬一次节点，MutationObserver 会被反复触发把渲染线程打满
+          var holder = node.closest('[data-wbs-card="mini"]');
+          if (holder && holder.getAttribute('data-wbs-mini-of') === id) return;
+          if (node.parentElement) node.parentElement.removeChild(node);
+          var stale = pane.querySelectorAll('[data-wbs-mini-of="' + id + '"]');
+          for (var s = 0; s < stale.length; s++) { if (stale[s].parentElement) stale[s].parentElement.removeChild(stale[s]); }
+          var card = document.createElement('section');
+          card.className = 'wbs-pcard wbs-card-mini';
+          card.setAttribute('data-wbs-card', 'mini');
+          card.setAttribute('data-wbs-mini-of', id);
+          card.appendChild(node);
+          if (!main) { pane.appendChild(card); return; }
+          if (beforeMain) { pane.insertBefore(card, main); return; }
+          pane.insertBefore(card, main.nextSibling);
+        }
+        if (key === 'models') splitOut('.wbs-model-tip', 'model-tip');
+        // 自动化页的会话保留策略不搬出：面板会频繁重渲染并把节点搬回主卡，来回搬会打满渲染线程（1.14.8 实测）
+        // if (key === 'automations') splitOut('.wbs-auto-retention', 'auto-retention', true);
+      } catch (e) { if (console && console.warn) console.warn('[card]', e && e.message); }
     }    var hiddenToolsUnlocked = false;
     var logoutBtn = root.querySelector('[data-act="logout"]');
     var statusPopover = null;
@@ -22983,6 +23025,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-skel i:nth-child(2){width:86%}',
     '.wbs-skel i:nth-child(3){width:72%}',
     '@keyframes wbsSkel{0%{background-position:100% 0}100%{background-position:0 0}}',    '.wbs-body:has(>[data-pane="account"].active){max-height:none;overflow:hidden}',
+    /* P2-1 卡片化：主卡外壳 + 小卡外壳 + 卡间距 12（8pt 网格内） */
+    '.wbs-pane .wbs-pcard{margin-bottom:12px}',
+    '.wbs-pane .wbs-card-main{padding:16px;border-radius:var(--wbs-radius-card,14px);border:1px solid var(--wb-border-subtle,#e9ebf1);background:color-mix(in srgb,var(--wb-bg-popover,#fff) 80%,transparent)}',
+    '.wbs-pane .wbs-card-mini{margin-bottom:12px;padding:12px 14px;border-radius:var(--wbs-radius-card,14px);border:1px solid var(--wb-border-subtle,#eaecf1);background:color-mix(in srgb,var(--wb-bg-popover,#fff) 64%,transparent)}',
+    '.wbs-pane .wbs-card-mini>.wbs-model-tip,.wbs-pane .wbs-card-mini>.wbs-auto-retention{margin:0;padding:0;border:0;background:transparent;min-height:0}',
+    '.wbs-pane .wbs-card-mini>.wbs-model-tip{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:1.55;color:#6b7280}',
+    '.wbs-pane .wbs-card-mini>.wbs-model-tip span{font-size:12px;line-height:1.55}',
+    '.wbs-pane .wbs-card-mini>.wbs-auto-retention{display:flex;align-items:center;flex-wrap:wrap;gap:8px}',
+    /* 页面级压缩规则（models/sessions 卡 padding-bottom:4）权重更高，这里用同等权重压回 16，并禁止 flex 挤压小卡 */
+    '.wbs-pane[data-pane] > .wbs-card-main{margin-bottom:12px;padding:16px;flex:0 0 auto}',
+    '.wbs-pane[data-pane] > .wbs-card-mini{margin-bottom:12px;padding:12px 14px;flex:0 0 auto}',
+    '.wbs-pane > .wbs-pcard{flex:0 0 auto}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 
