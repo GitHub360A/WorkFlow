@@ -1,14 +1,14 @@
 {
   "product": "WorkFlow",
-  "version": "1.15.1",
+  "version": "1.15.2",
   "launcher": {
     "name": "WorkFlowLauncher",
     "version": "1.15.0",
     "implementation": "scripts/launcher.cmd -> win-launcher.js (native exe not built locally)"
   },
   "daemon": {
-    "version": "1.15.0",
-    "buildId": "local-1.15.1-202612221914",
+    "version": "1.15.2",
+    "buildId": "local-1.15.2-202612222242",
     "file": "scripts/daemon.js"
   },
   "runtime": {

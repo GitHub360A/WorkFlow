@@ -15207,10 +15207,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
     }
 
-    // 自动更新 UI：查询 /api/update-check（force=1 每次面板打开都强制刷新，不受 daemon 6 小时缓存限制）
+    // 自动更新 UI：查询 /api/update-check（1.15.2：不再每次面板打开都 force=1 强刷，改走 daemon 的 6 小时缓存；避免重注入把更新源打成每分钟一次）
     // → 有新版则 tab 红点 + 更新卡片 → 点击走 下载→安装→自动重启
     function checkForUpdate() {
-      api('/api/update-check?force=1').then(function (d) {
+      api('/api/update-check').then(function (d) {
         var tab = root.querySelector('.wbs-tab[data-tab="about"]');
         var card = aboutPane.querySelector('#wbs-update-card');
         if (tab) tab.classList.remove('wbs-tab-dot');

@@ -711,8 +711,8 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 //         正在使用的账号（含多设备），避免 WorkFlow 与官方客户端交替轮换 refresh
 //         token 互相顶成 revoked；切号前等待进行中的刷新落盘并备份实时登录态。
 // SemVer 2.0.0：PATCH 只放修复；兼容新增功能用 MINOR（1.3.0 起按此执行）。
-const DAEMON_VERSION = '1.15.1';
-const DAEMON_BUILD_ID = 'local-1.15.1-202612221914';
+const DAEMON_VERSION = '1.15.2';
+const DAEMON_BUILD_ID = 'local-1.15.2-202612222242';
 configureAutomationRuntime({version: DAEMON_VERSION, profileId: PROFILE.id, platform: process.platform});
 const automationDiscovery = createAutomationDiscovery({
   // Public source metadata is shared; compatibility and installed tasks stay profile-specific.
@@ -1035,7 +1035,7 @@ const UPDATE_API = UPDATE_SOURCES[0].api; // 首选源（日志/调试兼容保�
 const UPDATE_CHECK_INTERVAL = 6 * 3600 * 1000; // 每 6 小时检查一次（GitHub 未认证限流 60 次/h）
 const UPDATE_REQ_TIMEOUT = 10000; // 网络超时，超时静默失败不阻塞面板
 const UPDATE_DOWNLOAD_TIMEOUT_MS = 30000; // 下载/校验期间 30 秒无任何进展即失败，避免永久卡在下载中
-const UPDATE_FORCE_CHECK_MIN_MS = 5000; // 面板短时间重复打开时复用刚完成的检查，避免刷爆更新源
+const UPDATE_FORCE_CHECK_MIN_MS = 10 * 60 * 1000; // 1.15.2：面板反复打开/重注入时 10 分钟内复用上次检查，避免每分钟打一次 GitHub（未认证限流 60 次/h）
 const UPDATE_DOWNLOAD_MAX_REDIRECTS = 5;
 const UPDATE_DOWNLOAD_ATTEMPTS = 2;
 const UPDATE_MIRROR_PROBE_TIMEOUT_MS = 4500; // 测速单个线路最多等待 4.5 秒，避免拖慢更新
@@ -18063,11 +18063,13 @@ if (PROFILE.kind === 'codebuddy' || PROFILE.kind === 'workbuddy') {
   if (limitInitial.unref) limitInitial.unref();
 }
 // 自动更新：启动时检查一次（延迟 8s 等网络就绪），之后每 6 小时一次
-if (!IS_PORTABLE_WIN) {
-  setTimeout(() => { checkUpdate(true).catch(() => {}); }, 8000);
-  updateTimer = setInterval(() => { checkUpdate(false).catch(() => {}); }, UPDATE_CHECK_INTERVAL);
-  updateTimer.unref && updateTimer.unref();
-}
+// 1.15.2：去掉 !IS_PORTABLE_WIN 门闸。原先便携版不创建 updateTimer，导致
+//         checkUpdate 的「6 小时缓存」分支条件 `!force && updateTimer` 恒不成立，
+//         面板每打开一次就真打一轮 GitHub（实测一晚 116 次）。便携版仍然只禁下载/安装
+//         （路由层 409 与 downloadUpdate/applyUpdate 另有拦截），不禁止检查与缓存。
+setTimeout(() => { checkUpdate(true).catch(() => {}); }, 8000);
+updateTimer = setInterval(() => { checkUpdate(false).catch(() => {}); }, UPDATE_CHECK_INTERVAL);
+updateTimer.unref && updateTimer.unref();
 
 process.on('SIGTERM', () => {
   log('收到 SIGTERM，退出');
