@@ -8798,7 +8798,28 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     var ovQueued = false;
-    function scheduleOverview() {
+    function wbsDedupeTitle() {
+      var pane = root.querySelector('.wbs-pane.active');
+      if (!pane) return;
+      var cards = pane.querySelectorAll('.wbs-pcard');
+      for (var i = 0; i < cards.length; i++) {
+        var c = cards[i];
+        if (c.getAttribute('data-wbs-dedup') === '1') continue;
+        if (c.getBoundingClientRect().height <= 0) continue;
+        var tEl = c.querySelector('.wbs-pcard-title');
+        if (!tEl) continue;
+        var tt = String(tEl.textContent || '').replace(/\s+/g, '');
+        if (!tt) continue;
+        var labs = c.querySelectorAll('.wbs-ask-row .wbs-ask-label');
+        var dup = false;
+        for (var k = 0; k < labs.length; k++) {
+          var fc = labs[k].firstChild;
+          if (!fc || fc.nodeType !== 3) continue;
+          if (String(fc.nodeValue || '').replace(/\s+/g, '') === tt) { dup = true; break; }
+        }
+        if (dup) { tEl.style.display = 'none'; c.setAttribute('data-wbs-dedup', '1'); }
+      }
+    }    function scheduleOverview() {
       if (ovQueued) return;
       ovQueued = true;
       Promise.resolve().then(function () {
@@ -8806,6 +8827,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         try { updateOverview(); } catch (e) { if (console && console.warn) console.warn('[ov]', e && e.message); }
         try { wbsPolishEmpty(); } catch (e2) { if (console && console.warn) console.warn('[ov-3]', e2 && e2.message); }
         try { wbsCardify(); } catch (e3) { if (console && console.warn) console.warn('[ov-4]', e3 && e3.message); }
+        try { wbsDedupeTitle(); } catch (e4) { if (console && console.warn) console.warn('[ov-5]', e4 && e4.message); }
       });
     }
     function onRootClick() { scheduleOverview(); }
@@ -23044,6 +23066,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-pane[data-pane="sessions"] > .wbs-pcard > .wbs-sess-toolbar{margin-bottom:12px}',
     '.wbs-pane[data-pane="sessions"] > .wbs-pcard{padding:16px;flex:0 0 auto}',
     '.wbs-pane[data-pane="sessions"] > .wbs-pcard > .wbs-sess-list{gap:8px}',
+    /* P2-1 第三站（1.14.10）：账号页卡区化 + 主题页卡片收口 */
+    '.wbs-pane[data-pane="account"] > .wbs-acct-toolbar{padding:14px 16px 12px;margin:0 0 12px;border:1px solid var(--wb-border-subtle,#e9ebf1);border-radius:var(--wbs-radius-card,14px);background:color-mix(in srgb,var(--wb-bg-popover,#fff) 80%,transparent);flex:0 0 auto}',
+    '.wbs-pane[data-pane="account"] > .wbs-persona-notice{padding:12px 14px;margin:0 0 12px;border:1px solid var(--wb-border-subtle,#eaecf1);border-radius:var(--wbs-radius-card,14px);background:color-mix(in srgb,var(--wb-bg-popover,#fff) 64%,transparent);flex:0 0 auto}',
+    '.wbs-pane[data-pane="account"] > .wbs-acct-list{padding:0;margin:0 0 2px}',
+    '.wbs-pane[data-pane="account"] > .wbs-acct-list > .wbs-card{padding:12px;margin-bottom:10px;border:1px solid var(--wb-border-subtle,#eef0f4);border-radius:var(--wbs-radius-card,14px);background:color-mix(in srgb,var(--wb-bg-popover,#fff) 64%,transparent)}',
+    '.wbs-pane[data-pane="account"] > .wbs-acct-list > .wbs-card:last-child{margin-bottom:0}',
+    '.wbs-pane[data-pane="theme"] > .wbs-pcard{padding:16px;flex:0 0 auto}',
+    '.wbs-pane[data-pane="theme"] > .wbs-pcard > .wbs-pcard-title{margin-bottom:10px;font-size:14px;font-weight:600;letter-spacing:.2px}',
+    '.wbs-pane[data-pane="theme"] > .wbs-pcard > .wbs-theme-takeover-row > .wbs-pcard-title{margin-bottom:0;font-size:14px;font-weight:600;letter-spacing:.2px}',
+    '.wbs-pane[data-pane="theme"] > .wbs-pcard > .wbs-avatar-row{gap:12px}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 
