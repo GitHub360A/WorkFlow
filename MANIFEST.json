@@ -1,14 +1,14 @@
 {
   "product": "WorkFlow",
-  "version": "1.14.13",
+  "version": "1.15.0",
   "launcher": {
     "name": "WorkFlowLauncher",
-    "version": "1.14.13",
+    "version": "1.15.0",
     "implementation": "scripts/launcher.cmd -> win-launcher.js (native exe not built locally)"
   },
   "daemon": {
-    "version": "1.14.13",
-    "buildId": "local-1.14.13-202612221414",
+    "version": "1.15.0",
+    "buildId": "local-1.15.0-202612221730",
     "file": "scripts/daemon.js"
   },
   "runtime": {
@@ -18,7 +18,7 @@
     "ref": "main",
     "dir": "E:\\workbuddy\\WorkFlow\\build\\src\\expanded\\WorkDaddy-main"
   },
-  "builtAt": "2026-12-22T14:14:21",
+  "builtAt": "2026-12-22T17:30:38",
   "builtBy": "DESKTOP-IJAHMQT",
   "deviations": [
     "本项目为 WorkDaddy（AGPL-3.0）的本地改名衍生版：品牌、脚本名、环境变量前缀(WFSWITCH_)、API 头(x-workflow-token)、数据目录(WorkFlow) 均已更名；未对外分发，不代表官方。",
@@ -40,6 +40,12 @@
     "1.14.10：P2-1 第三站——账号页工具区/人格提示/账号卡包成卡区，主题页卡片 padding 统一 16、标题 mb10，低负载卡去重标题。",
     "1.14.11：P2-1 第四站——电脑页休眠选项热区 44 且间距统一，关于页 hero 主卡 16 / 设置卡 12-14 分层，P2-1 全 8 页收口。",
     "1.14.12：P2-3 会话页批量入口收口——「一键归档 / 批量操作 / 导入」合并为「批量 ▾」下拉，菜单项 44px。",
-    "1.14.13：P2-2 主题页内容层——概览条补蒙版/模糊/轮换实值、壁纸缩略图 16:9 与当前项勾选、分组标题统一。"
+    "1.14.13：P2-2 主题页内容层——概览条补蒙版/模糊/轮换实值、壁纸缩略图 16:9 与当前项勾选、分组标题统一。",
+    "1.15.0（P3-S1）：统一控件层——控件高度令牌 44、图标命中区 44×44、弹层统一圆角/阴影/层级；新增全站唯一 wbsPopover() 并接入会话页批量菜单（行为不变）。",
+    "1.15.0（P3-S1b）：小按钮视觉尺寸不变、::after 把可点热区补到 44；电脑页原生 radio 铺满整行。",
+    "1.15.0（P3-S1c）：电脑页原生 radio 改 opacity .01，整行可点且热区可度量。",
+    "1.15.0（P3-S2）：新增统一弹层 wbsDialog；会话导入改为三步引导（确认文件 / 密码 / 结果结算）。",
+    "1.15.0（P3-S3）：Esc 收起面板并加底部一行提示；错误文案三层口径（现象/为什么/下一步），技术词只进日志。",
+    "1.15.0（P3-S3b）：Esc 守卫只看可见的弹层/浮层，隐藏的常驻弹窗不再挡住收起。"
   ]
 }

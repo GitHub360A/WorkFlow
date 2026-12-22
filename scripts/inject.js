@@ -2310,7 +2310,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
         return Promise.all([worker(), worker()]);
       }).catch(function (err) {
-        if (isCurrentAccountLoad(serial)) body.innerHTML = '<div class="wbs-ide-error">' + t('读取失败：') + escapeText(err && err.message || err) + '</div>';
+        if (isCurrentAccountLoad(serial)) body.innerHTML = '<div class="wbs-ide-error">' + t('读取失败：') + escapeText(wbsExplainError(err, t('未知原因'))) + '</div>';
       }).finally(function () {
         if (isCurrentAccountLoad(serial)) refresh.disabled = false;
       });
@@ -2408,7 +2408,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         // daemon 通过 CDP 触发 CodeBuddy 自动 reload，浮层会被 cleanup 重建
         closeModal();
       }).catch(function (err) {
-        if (body) body.innerHTML = '<div class="wbs-ide-error">' + t('切换失败：') + escapeText(err && err.message || err) + '</div>';
+        if (body) body.innerHTML = '<div class="wbs-ide-error">' + t('切换失败：') + escapeText(wbsExplainError(err, t('未知原因'))) + '</div>';
         refresh.disabled = false;
       });
     }
@@ -5446,6 +5446,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       '<div class="wbs-pane" data-pane="pc"></div>',
       '<div class="wbs-pane" data-pane="about"></div>',
       '</div>',
+      '<div class="wbs-foot-hint" aria-hidden="true">Esc 收起 · 点面板外关闭</div>',
       '</div>',
     ].join('');
     document.body.appendChild(root);
@@ -10281,6 +10282,203 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       setTimeout(function () { document.body.removeChild(anchor); URL.revokeObjectURL(url); }, 300);
     }
 
+    /* P3-S2 统一弹层（wbsDialog）：全站动态弹窗只此一套骨架——标题 / 步骤 / 正文 / 按钮，
+       按钮顺序固定「取消在左、主操作在右」，Esc 关闭、点遮罩关闭，样式仍走 .wbs-modal 体系。 */
+    /* P3-S3 错误文案三层口径：现象 + 为什么 + 下一步。技术词（cdp-busy / EADDRINUSE / ECONNREFUSED 等）
+       一律只进控制台日志，不上界面。命中规则优先，命中不到才退回接口原文。 */
+    var WBS_ERR_RULES = [
+      { re: /cdp-busy|CDP .*超时|渲染线程繁忙/i, text: '客户端暂时没有回应。原因：渲染进程正忙着处理上一条回复。下一步：等这次回复结束后再点一次。' },
+      { re: /EADDRINUSE/i, text: '端口被别的程序占着。原因：已经有一个实例在运行。下一步：关掉多余的那个窗口，不用重复启动。' },
+      { re: /Failed to fetch|NetworkError|load failed|ECONNREFUSED|ECONNRESET|socket hang up/i, text: '连不上本地服务。原因：后台守护进程没在运行，或刚重启还没起来。下一步：等 10 秒再试；一直失败就去「关于」页重启。' },
+      { re: /AbortError|timed? ?out|超时/i, text: '这一步太久没回来。原因：数据量大或后台正忙。下一步：缩小范围（少选几个会话）后重试。' },
+      { re: /401|403|Unauthorized|未授权|token/i, text: '没有权限。原因：登录状态过期或令牌对不上。下一步：到「账号」页重新登录后重试。' },
+      { re: /ENOSPC/i, text: '磁盘空间不足。原因：本地剩余空间不够写入。下一步：清理磁盘或换到空间大的盘，再重试。' },
+      { re: /EACCES|EPERM|permission denied/i, text: '系统不让我们改这个文件。原因：权限被系统或安全软件挡住。下一步：确认目录没被其它程序占用后重试。' },
+    ];
+    function wbsExplainError(error, fallback) {
+      var raw = String((error && error.message) || error || '');
+      for (var eri = 0; eri < WBS_ERR_RULES.length; eri++) {
+        if (WBS_ERR_RULES[eri].re.test(raw)) {
+          try { console.warn('[wbs-error] ' + raw); } catch (_) {}
+          return WBS_ERR_RULES[eri].text;
+        }
+      }
+      var trimmed = raw.trim();
+      if (trimmed) return trimmed;
+      return fallback || '这次操作没成功，请再试一次。';
+    }
+    function wbsDialog(opts) {
+      opts = opts || {};
+      var mask = document.createElement('div');
+      mask.className = 'wbs-modal-mask wbs-modal-mask-panel wbs-dialog-mask';
+      mask.innerHTML =
+        '<div class="wbs-modal wbs-dialog" role="dialog" aria-modal="true">' +
+        '<div class="wbs-modal-title" data-wbs-dialog-title></div>' +
+        '<div class="wbs-dialog-step" data-wbs-dialog-step></div>' +
+        '<div class="wbs-modal-body wbs-dialog-body" data-wbs-dialog-body></div>' +
+        '<div class="wbs-modal-actions" data-wbs-dialog-actions></div>' +
+        '</div>';
+      (panel || root).appendChild(mask);
+      var titleEl = mask.querySelector('[data-wbs-dialog-title]');
+      var stepEl = mask.querySelector('[data-wbs-dialog-step]');
+      var bodyEl = mask.querySelector('[data-wbs-dialog-body]');
+      var actEl = mask.querySelector('[data-wbs-dialog-actions]');
+      var closed = false;
+      function close() {
+        if (closed) return;
+        closed = true;
+        document.removeEventListener('keydown', onKey, true);
+        if (mask.parentNode) mask.parentNode.removeChild(mask);
+        if (typeof opts.onClose === 'function') opts.onClose();
+      }
+      function onKey(e) {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+      document.addEventListener('keydown', onKey, true);
+      mask.addEventListener('click', function (ev) { if (ev.target === mask) close(); });
+      var handle = {
+        mask: mask,
+        body: bodyEl,
+        close: close,
+        isOpen: function () { return !closed; },
+        setTitle: function (text) { titleEl.textContent = String(text == null ? '' : text); },
+        setStep: function (text) {
+          stepEl.textContent = String(text == null ? '' : text);
+          stepEl.style.display = text ? '' : 'none';
+        },
+        setBody: function (html) { bodyEl.innerHTML = String(html == null ? '' : html); },
+        setActions: function (list) {
+          actEl.innerHTML = '';
+          (Array.isArray(list) ? list : []).forEach(function (item) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'wbs-modal-btn' + (item.primary ? ' wbs-modal-ok' : '') + (item.danger ? ' wbs-modal-danger' : '');
+            btn.textContent = String(item.label || '确定');
+            if (item.disabled) btn.disabled = true;
+            btn.addEventListener('click', function () {
+              if (typeof item.onClick === 'function') item.onClick(btn);
+            });
+            actEl.appendChild(btn);
+          });
+        },
+        button: function (label) {
+          var list = actEl.querySelectorAll('.wbs-modal-btn');
+          for (var i = 0; i < list.length; i++) if (list[i].textContent === label) return list[i];
+          return null;
+        },
+      };
+      if (opts.title) handle.setTitle(opts.title);
+      if (opts.step) handle.setStep(opts.step);
+      if (opts.body) handle.setBody(opts.body);
+      if (opts.actions) handle.setActions(opts.actions);
+      return handle;
+    }
+
+    /* P3-S2 导入三步引导：① 确认文件 ② 密码 ③ 结果结算。
+       文件读取放在点导入之后、向导之前：读不出来只弹 toast，不进入向导（不制造空步骤）。 */
+    function openImportWizardAsync(file) {
+      file.slice(0, 8).text().then(function (magic) {
+        return magic === 'WDS4\r\n\x1a\n' ? file : readTransferFile(file);
+      }).then(function (content) {
+        openImportWizard(file, content, content === file);
+      }).catch(function (error) {
+        toast('读取文件失败：' + ((error && error.message) || error || '未知原因'), true, root);
+      });
+    }
+
+    function openImportWizard(file, content, binary) {
+      if (!file) return;
+      var sizeBytes = Number(file.size || 0);
+      var sizeText = sizeBytes >= 1048576 ? (sizeBytes / 1048576).toFixed(1) + ' MB'
+        : sizeBytes >= 1024 ? Math.round(sizeBytes / 1024) + ' KB' : sizeBytes + ' B';
+      var targetUid = sessionsState.uid === '' ? '' : (sessionsState.uid || sessionsState.currentUid || '');
+      var targetAccount = (sessionsState.accounts || []).filter(function (account) { return account.uid === targetUid; })[0];
+      var targetLabel = targetUid ? '「' + ((targetAccount && targetAccount.nickname) || '当前账号') + '」' : '文件里记录的账号';
+      var wizard = wbsDialog({ title: '导入会话' });
+      function reselect() {
+        wizard.close();
+        var input = sessionsPane && sessionsPane.querySelector('#wbs-sess-import-file');
+        if (input) input.click();
+      }
+      function step1() {
+        wizard.setStep('第 1 步 / 共 3 步 · 确认文件');
+        wizard.setBody(
+          '<div class="wbs-dialog-file"><b>' + esc(file.name) + '</b>' +
+          '<span>' + esc(sizeText) + ' · ' + (binary ? '加密包（.wds）' : '明文包（JSON）') + '</span></div>' +
+          '<div class="wbs-dialog-note">会把文件里的会话还原到' + esc(targetLabel) + '。' +
+          (binary ? '加密包要输入导出时设置的密码。' : '旧版明文包可以留空密码。') + '</div>');
+        wizard.setActions([
+          { label: '取消', onClick: wizard.close },
+          { label: '重新选择', onClick: reselect },
+          { label: '下一步', primary: true, onClick: step2 },
+        ]);
+      }
+      function step2() {
+        wizard.setStep('第 2 步 / 共 3 步 · 密码');
+        wizard.setBody(
+          '<label class="wbs-password-field"><span>文件密码' + (binary ? '' : '（旧版明文包可留空）') + '</span>' +
+          '<input id="wbs-import-password" type="password" autocomplete="current-password" placeholder="导出时设置的密码"></label>' +
+          '<div class="wbs-password-hint">' + (binary ? '密码不对会直接失败，不会写入任何会话。' : '密码正确后开始导入。') + '</div>' +
+          '<div class="wbs-password-error" id="wbs-import-error" role="alert"></div>');
+        var input = wizard.body.querySelector('#wbs-import-password');
+        var errorEl = wizard.body.querySelector('#wbs-import-error');
+        if (input) setTimeout(function () { input.focus(); }, 60);
+        wizard.setActions([
+          { label: '上一步', onClick: step1 },
+          { label: '开始导入', primary: true, onClick: function (btn) {
+            var password = input ? input.value : '';
+            if (binary && !password.trim()) {
+              errorEl.textContent = '请输入导出时设置的密码';
+              if (input) input.focus();
+              return;
+            }
+            errorEl.textContent = '';
+            btn.disabled = true;
+            btn.textContent = '导入中…';
+            var payload;
+            if (binary) {
+              var metadata = new TextEncoder().encode(JSON.stringify({ password: password, targetUid: targetUid }));
+              var prefix = new Uint8Array(4);
+              new DataView(prefix.buffer).setUint32(0, metadata.length);
+              payload = new Blob([prefix, metadata, file], { type: 'application/octet-stream' });
+            } else payload = JSON.stringify({ content: content, password: password, targetUid: targetUid });
+            api('/api/sessions/import', {
+              method: 'POST',
+              headers: { 'content-type': binary ? 'application/octet-stream' : 'application/json' },
+              body: payload,
+            }).then(function (result) {
+              step3(result || {});
+            }).catch(function (error) {
+              btn.disabled = false;
+              btn.textContent = '开始导入';
+              errorEl.textContent = wbsExplainError(error, '导入没成功，请再试一次');
+            });
+          } },
+        ]);
+      }
+      function step3(result) {
+        var count = Number(result.count || (result.imported && result.imported.length) || 0);
+        var failed = Number(result.failed || 0);
+        var errors = Array.isArray(result.errors) ? result.errors : [];
+        var lines = ['成功 ' + count + ' 个会话'];
+        lines.push(failed ? '失败 ' + failed + ' 个' : '没有失败项');
+        if (errors.length) {
+          lines.push('');
+          lines.push('失败原因：');
+          for (var ei = 0; ei < errors.length; ei++) lines.push('· ' + errors[ei]);
+        }
+        wizard.setStep('第 3 步 / 共 3 步 · 结果');
+        wizard.setBody(
+          '<div class="wbs-dialog-sum">' + esc(lines.join('\n')) + '</div>' +
+          '<div class="wbs-dialog-note">会话列表已刷新；有失败项时，改正文件或密码后可重新导入。</div>');
+        wizard.setActions([{ label: '关闭', primary: true, onClick: wizard.close }]);
+        loadSessions();
+      }
+      step1();
+    }
     function readTransferFile(file) {
       return new Promise(function (resolve, reject) {
         var reader = new FileReader();
@@ -13082,43 +13280,60 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     // 批量入口：一个按钮 + 下拉菜单（Esc / 点外部收起，菜单项点完即收）
-    function wireSessMenu() {
-      var menu = sessionsPane.querySelector('#wbs-sess-menu');
-      var btn = sessionsPane.querySelector('#wbs-sess-menu-btn');
-      var pop = sessionsPane.querySelector('#wbs-sess-menu-pop');
-      if (!menu || !btn || !pop) return;
+    // P3-S1（1.15.0）：全站唯一的下拉弹层实现——开合 / 外部点击收起 / Esc 收起并还焦点 / aria 同步。
+    // 会话页「批量 ▾」是第一个调用方；后续 P3-S2 的导入引导、归档确认都复用它，不再各写一套。
+    function wbsPopover(opts) {
+      var menu = opts.menu, btn = opts.btn, pop = opts.pop;
+      if (!menu || !btn || !pop) return null;
+      var st = opts.state || {};
+      var key = opts.stateKey || 'open';
+      var itemSel = opts.itemSelector || '.wbs-sess-menu-item';
+      function isOpen() { return !!st[key]; }
       function setOpen(open) {
-        sessionsState.sessMenuOpen = !!open;
+        st[key] = !!open;
         pop.hidden = !open;
         btn.setAttribute('aria-expanded', open ? 'true' : 'false');
         if (menu.classList) menu.classList.toggle('is-open', !!open);
         if (open) {
-          var first = pop.querySelector('.wbs-sess-menu-item:not(:disabled)');
+          var first = pop.querySelector(itemSel + ':not(:disabled)');
           if (first && first.focus) first.focus();
         }
       }
       btn.addEventListener('click', function (event) {
         event.stopPropagation();
         if (btn.disabled) return;
-        setOpen(!sessionsState.sessMenuOpen);
+        setOpen(!isOpen());
       });
       pop.addEventListener('click', function (event) { event.stopPropagation(); });
-      Array.prototype.forEach.call(pop.querySelectorAll('.wbs-sess-menu-item'), function (item) {
+      Array.prototype.forEach.call(pop.querySelectorAll(itemSel), function (item) {
         item.addEventListener('click', function () { setOpen(false); });
       });
       document.addEventListener('pointerdown', function (event) {
-        if (!sessionsState.sessMenuOpen) return;
+        if (!isOpen()) return;
         if (menu.contains(event.target)) return;
         setOpen(false);
       });
-      sessionsPane.addEventListener('keydown', function (event) {
-        if (event.key !== 'Escape' || !sessionsState.sessMenuOpen) return;
+      (opts.scope || document).addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape' || !isOpen()) return;
         event.preventDefault();
         setOpen(false);
         if (btn.focus) btn.focus();
       });
+      return { setOpen: setOpen, isOpen: isOpen, close: function () { if (isOpen()) setOpen(false); } };
+    }
+    function wireSessMenu() {
+      // 行为与 1.14.12 验收版一致（stateKey 仍是 sessionsState.sessMenuOpen），只是换成唯一实现
+      var ctl = wbsPopover({
+        menu: sessionsPane.querySelector('#wbs-sess-menu'),
+        btn: sessionsPane.querySelector('#wbs-sess-menu-btn'),
+        pop: sessionsPane.querySelector('#wbs-sess-menu-pop'),
+        state: sessionsState,
+        stateKey: 'sessMenuOpen',
+        scope: sessionsPane
+      });
+      if (!ctl) return;
       // 任何状态重绘后菜单收起，避免挂在被禁用的按钮上
-      sessionsState.closeSessMenu = function () { if (sessionsState.sessMenuOpen) setOpen(false); };
+      sessionsState.closeSessMenu = ctl.close;
     }
 
     function wireSessionsPane() {
@@ -13323,60 +13538,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           var file = event.target && event.target.files && event.target.files[0];
           event.target.value = '';
           if (!file) return;
-          file.slice(0, 8).text().then(function (magic) {
-            return magic === 'WDS4\r\n\x1a\n' ? file : readTransferFile(file);
-          }).then(function (content) {
-            var targetUid = sessionsState.uid === '' ? '' : (sessionsState.uid || sessionsState.currentUid || '');
-            var target = sessionsState.accounts.find(function (account) { return account.uid === targetUid; });
-            openSecureTransferModal({
-              title: '导入会话',
-              requirePassword: true,
-              confirmText: '导入',
-              keepOpenOnSuccess: true,
-              hint: targetUid ? '会话将导入到「' + ((target && target.nickname) || '当前账号') + '」。' : '会话将保留导出时的账号归属。',
-              onConfirm: function (password) {
-                var binary = content === file;
-                var body;
-                if (binary) {
-                  var metadata = new TextEncoder().encode(JSON.stringify({ password: password, targetUid: targetUid }));
-                  var prefix = new Uint8Array(4);
-                  new DataView(prefix.buffer).setUint32(0, metadata.length);
-                  body = new Blob([prefix, metadata, file], { type: 'application/octet-stream' });
-                } else body = JSON.stringify({ content: content, password: password, targetUid: targetUid });
-                return api('/api/sessions/import', {
-                  method: 'POST',
-                  headers: { 'content-type': binary ? 'application/octet-stream' : 'application/json' },
-                  body: body,
-                }).then(function (result) {
-                var count = Number(result.count || (result.imported && result.imported.length) || 0);
-                var lines = ['导入完成：成功 ' + count + ' 个会话'];
-                if (result.failed) lines.push('失败：' + result.failed + ' 个');
-                var importErrors = Array.isArray(result.errors) ? result.errors : [];
-                if (importErrors.length) {
-                  lines.push('失败原因：');
-                  for (var ei = 0; ei < importErrors.length; ei++) lines.push('· ' + importErrors[ei]);
-                }
-                var summary = lines.join('\n');
-                toast(summary, !!result.failed, root);
-                loadSessions();
-                return result;
-              }); },
-              successMessage: function (result) {
-                var count = Number(result && (result.count || (result.imported && result.imported.length)) || 0);
-                var lines = ['导入完成：成功 ' + count + ' 个会话'];
-                if (result && result.failed) lines.push('失败：' + result.failed + ' 个');
-                var importErrors = result && Array.isArray(result.errors) ? result.errors : [];
-                if (importErrors.length) {
-                  lines.push('失败原因：');
-                  for (var ei = 0; ei < importErrors.length; ei++) lines.push('· ' + importErrors[ei]);
-                }
-                return lines.join('\n');
-              },
-              closeOnError: true,
-              successDoneLabel: '关闭',
-              errorDoneLabel: '关闭',
-            });
-          }).catch(function (error) { toast(error.message || '读取文件失败', true, root); });
+          openImportWizardAsync(file);
+
         });
       }
       var searchInput = sessionsPane.querySelector('#wbs-sess-search');
@@ -16018,6 +16181,39 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       setOpen(false);
     }
     listen(document, 'pointerdown', closePanelOnOutsidePointerDown, true);
+    /* 可见性判定：会话页里常驻着隐藏的归档弹窗（.wbs-modal-mask），只看元素是否存在会挡住所有 Esc。 */
+    function wbsBlockerVisible(selector) {
+      var list = document.querySelectorAll(selector);
+      for (var i = 0; i < list.length; i++) {
+        var el = list[i];
+        if (!el || el.hidden) continue;
+        if (typeof el.closest === 'function' && el.closest('[hidden]')) continue;
+        var style = getComputedStyle(el);
+        if (!style || style.display === 'none' || style.visibility === 'hidden') continue;
+        return true;
+      }
+      return false;
+    }
+    /* P3-S3：Esc 收起面板。弹层（.wbs-modal-mask 体系）自己的 Esc 仍然优先；
+       输入框里按 Esc 不抢（避免打断输入）；有展开的菜单/浮层时也不抢。 */
+    function closePanelOnEscape(event) {
+      if (!state.open) return;
+      if (event.key !== 'Escape' || event.isComposing) return;
+      var target = event.target;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(String(target.tagName || '')))) return;
+      for (var i = 0; i < pathBlockerSelectors.length; i++) {
+        if (wbsBlockerVisible(pathBlockerSelectors[i])) return;
+      }
+      setOpen(false);
+    }
+    var pathBlockerSelectors = [
+      '.wbs-modal-mask',
+      '.wbs-panel-modal-mask',
+      '.wbs-dialog-mask',
+      '.wbs-sess-menu-pop:not([hidden])',
+      '.wbs-account-note-popover',
+    ];
+    listen(document, 'keydown', closePanelOnEscape, true);
 
     // 供 daemon 程序化开合面板：等价于「点机器人按钮/点关闭按钮」，复用同一 setOpen，
     // 保证 DOM(.show/.hidden) 与 state.open 始终一致、完全可逆，不做任何 display 硬改。
@@ -23172,6 +23368,34 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-pane[data-pane="theme"] .wbs-wp.active::before{content:"";position:absolute;top:10px;right:9px;width:8px;height:4px;border-left:1.6px solid var(--wb-button-primary-fg,#fff);border-bottom:1.6px solid var(--wb-button-primary-fg,#fff);transform:rotate(-45deg);z-index:2}',
     '.wbs-pane[data-pane="theme"] .wbs-wallpaper-label,.wbs-pane[data-pane="theme"] .wbs-blur-label{font-size:13px;font-weight:600;letter-spacing:.15px}',
     '.wbs-pane[data-pane="theme"] .wbs-mask-row{margin-top:14px}',
+    /* P3-S1（1.15.0）：统一控件层——控件 44 / 图标命中区 44 / 弹层同一套圆角阴影层级 */
+    '.wbs-root,.wbs-panel,.wbs-pane{--wbs-h-ctl:44px;--wbs-h-ico:44px;--wbs-radius-pop:12px;--wbs-shadow-pop:0 14px 36px rgba(0,0,0,.18);--wbs-z-pop:60;--wbs-z-pop-top:70}',
+    '.wbs-sess-bbtn,.wbs-sess-menu-btn,.wbs-sess-seg-btn,.wbs-ov-act,.wbs-empty-act,.wbs-persona-dismiss,.wbs-sess-auto,.wbs-sess-sync,.wbs-sess-select,.wbs-sess-search-input,.wbs-sess-auto-all{box-sizing:border-box;min-height:var(--wbs-h-ctl,44px);border-radius:var(--wbs-radius-ctl,10px)}',
+    '.wbs-sess-filters button,.wbs-sess-view-seg button{box-sizing:border-box;min-height:var(--wbs-h-ctl,44px);border-radius:var(--wbs-radius-ctl,10px)}',
+    '.wbs-acct-eye,.wbs-persona-help,.wbs-acct-io,.wbs-about-ghbtn,.wbs-avatar-add{box-sizing:border-box;min-width:var(--wbs-h-ico,44px);min-height:var(--wbs-h-ico,44px);border-radius:var(--wbs-radius-ctl,10px);justify-content:center}',
+    '.wbs-sess-menu-pop{border-radius:var(--wbs-radius-pop,12px);box-shadow:var(--wbs-shadow-pop);z-index:var(--wbs-z-pop,60)}',
+    '.wbs-sess-menu-item{min-height:var(--wbs-h-ctl,44px)}',
+    /* 热区外扩（P3-S1b）：视觉尺寸不变，::after 把可点热区补到 44（与 P1-1 同一手法） */
+    '.wbs-acct-eye,.wbs-acct-io,.wbs-icon-btn,.wbs-account-name,.wbs-daily-rings,.wbs-model-rate-limit,.wbs-auto-textbtn,.wbs-qp-drag,.wbs-qp-icon-btn,.wbs-auto-icon,.wbs-auto-review,.wbs-model-tab,.wbs-about-feedback,.wbs-logout-btn,.wbs-modal-btn{position:relative}',
+    '.wbs-acct-eye::after,.wbs-acct-io::after,.wbs-icon-btn::after,.wbs-account-name::after,.wbs-daily-rings::after,.wbs-model-rate-limit::after,.wbs-auto-textbtn::after,.wbs-qp-drag::after,.wbs-qp-icon-btn::after,.wbs-auto-icon::after,.wbs-auto-review::after,.wbs-model-tab::after,.wbs-about-feedback::after,.wbs-logout-btn::after,.wbs-modal-btn::after{content:"";position:absolute;left:0;right:0;top:calc((100% - 44px)/2);bottom:calc((100% - 44px)/2);pointer-events:auto}',
+    '.wbs-pane[data-pane="pc"] .wbs-sleep-mode{position:relative}',
+    '.wbs-pane[data-pane="pc"] .wbs-sleep-mode input[type="radio"]{position:absolute;inset:0;width:100%;height:100%;opacity:.01;margin:0;cursor:pointer}',
+    /* 统一弹层（P3-S2）：一套骨架，宽 460 / 圆角 14 / 内边距 18，按钮统一 44 高，取消左主操作右 */
+    '.wbs-dialog{width:calc(100% - 24px);max-width:460px;border-radius:var(--wbs-radius-card,14px);padding:18px}',
+    '.wbs-dialog-step{margin:-4px 0 10px;font-size:11.5px;font-weight:500;letter-spacing:.2px;color:var(--wb-color-text-tertiary,#8a8f99)}',
+    '.wbs-dialog-body{max-height:52vh;overflow:auto;margin:0;padding:0;line-height:1.7}',
+    '.wbs-dialog-file{display:flex;flex-direction:column;gap:5px;padding:12px 14px;margin:2px 0 12px;border-radius:12px;border:1px solid var(--wb-line-tertiary,#e8eaf0)}',
+    '.wbs-dialog-file b{font-size:13.5px;font-weight:600;word-break:break-all}',
+    '.wbs-dialog-file span{font-size:11.5px;color:var(--wb-color-text-tertiary,#8a8f99)}',
+    '.wbs-dialog-note{font-size:12px;line-height:1.7;color:var(--wb-color-text-secondary,#666b73)}',
+    '.wbs-dialog-sum{margin:2px 0 10px;padding:12px 14px;border-radius:12px;background:var(--wb-bg-quaternary,#f6f7f9);font-size:12.5px;line-height:1.8;white-space:pre-line}',
+    '.wbs-dialog .wbs-modal-body{margin-bottom:2px}',
+    '.wbs-dialog .wbs-modal-title{margin-bottom:2px}',
+    '.wbs-dialog .wbs-modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}',
+    '.wbs-dialog .wbs-modal-btn{min-height:44px;padding:0 16px}',
+    '.wbs-dialog .wbs-password-field{margin-top:2px}',
+    /* 面板底部一行提示（P3-S3）：极简、弱色，不抢视觉 */
+    '.wbs-foot-hint{display:flex;justify-content:center;align-items:center;padding:4px 16px 8px;font-size:10.5px;line-height:1.4;letter-spacing:.2px;color:var(--wb-color-text-tertiary,#9aa0a8);user-select:none;flex:0 0 auto}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 
