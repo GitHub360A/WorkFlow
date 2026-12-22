@@ -23037,6 +23037,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-pane[data-pane] > .wbs-card-main{margin-bottom:12px;padding:16px;flex:0 0 auto}',
     '.wbs-pane[data-pane] > .wbs-card-mini{margin-bottom:12px;padding:12px 14px;flex:0 0 auto}',
     '.wbs-pane > .wbs-pcard{flex:0 0 auto}',
+    /* P2-1 第二站（1.14.9）：增强 / 会话 卡内边距与分区间距收口 */
+    '.wbs-pane[data-pane="enhance"] > .wbs-pcard{padding:16px;flex:0 0 auto}',
+    '.wbs-pane[data-pane="enhance"] > .wbs-pcard > .wbs-pcard-title{margin-bottom:10px;font-size:14px;font-weight:600;letter-spacing:.2px}',
+    '.wbs-pane[data-pane="sessions"] > .wbs-pcard > .wbs-sess-filters{margin-bottom:12px}',
+    '.wbs-pane[data-pane="sessions"] > .wbs-pcard > .wbs-sess-toolbar{margin-bottom:12px}',
+    '.wbs-pane[data-pane="sessions"] > .wbs-pcard{padding:16px;flex:0 0 auto}',
+    '.wbs-pane[data-pane="sessions"] > .wbs-pcard > .wbs-sess-list{gap:8px}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 

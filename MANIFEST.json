@@ -1,14 +1,14 @@
 {
   "product": "WorkFlow",
-  "version": "1.14.8",
+  "version": "1.14.9",
   "launcher": {
     "name": "WorkFlowLauncher",
-    "version": "1.14.8",
+    "version": "1.14.9",
     "implementation": "scripts/launcher.cmd -> win-launcher.js (native exe not built locally)"
   },
   "daemon": {
-    "version": "1.14.8",
-    "buildId": "local-1.14.8-202612220922",
+    "version": "1.14.9",
+    "buildId": "local-1.14.9-202612221127",
     "file": "scripts/daemon.js"
   },
   "runtime": {
@@ -18,7 +18,7 @@
     "ref": "main",
     "dir": "E:\\workbuddy\\WorkFlow\\build\\src\\expanded\\WorkDaddy-main"
   },
-  "builtAt": "2026-12-22T09:22:31",
+  "builtAt": "2026-12-22T11:27:23",
   "builtBy": "DESKTOP-IJAHMQT",
   "deviations": [
     "本项目为 WorkDaddy（AGPL-3.0）的本地改名衍生版：品牌、脚本名、环境变量前缀(WFSWITCH_)、API 头(x-workflow-token)、数据目录(WorkFlow) 均已更名；未对外分发，不代表官方。",
@@ -35,6 +35,7 @@
     "1.14.5：P1-2 每页顶部概览条（一行关键状态 + 一个主操作），数据取自本地 API/DOM，不造假；动作委托给该页现有按钮。",
     "1.14.6：每页概览条固定主操作（目标不存在则不显示）、会话改全部会话口径（含归档）、收起态浮球旁显示简短状态。",
     "1.14.7：列表页统一空态卡片（图形位 + 一句人话 + 真实主按钮），加载态改骨架条。",
-    "1.14.8：P2-1 卡片化第一站——模型/自动化拆出独立小卡，主卡统一外壳与间距。"
+    "1.14.8：P2-1 卡片化第一站——模型/自动化拆出独立小卡，主卡统一外壳与间距。",
+    "1.14.9：P2-1 第二站——增强/会话 卡内边距统一 16、分区间距统一 12。"
   ]
 }
