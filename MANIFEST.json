@@ -1,14 +1,14 @@
 {
   "product": "WorkFlow",
-  "version": "1.14.11",
+  "version": "1.14.12",
   "launcher": {
     "name": "WorkFlowLauncher",
-    "version": "1.14.11",
+    "version": "1.14.12",
     "implementation": "scripts/launcher.cmd -> win-launcher.js (native exe not built locally)"
   },
   "daemon": {
-    "version": "1.14.11",
-    "buildId": "local-1.14.11-202612221259",
+    "version": "1.14.12",
+    "buildId": "local-1.14.12-202612221345",
     "file": "scripts/daemon.js"
   },
   "runtime": {
@@ -18,7 +18,7 @@
     "ref": "main",
     "dir": "E:\\workbuddy\\WorkFlow\\build\\src\\expanded\\WorkDaddy-main"
   },
-  "builtAt": "2026-12-22T13:00:08",
+  "builtAt": "2026-12-22T13:45:14",
   "builtBy": "DESKTOP-IJAHMQT",
   "deviations": [
     "本项目为 WorkDaddy（AGPL-3.0）的本地改名衍生版：品牌、脚本名、环境变量前缀(WFSWITCH_)、API 头(x-workflow-token)、数据目录(WorkFlow) 均已更名；未对外分发，不代表官方。",
@@ -38,6 +38,7 @@
     "1.14.8：P2-1 卡片化第一站——模型/自动化拆出独立小卡，主卡统一外壳与间距。",
     "1.14.9：P2-1 第二站——增强/会话 卡内边距统一 16、分区间距统一 12。",
     "1.14.10：P2-1 第三站——账号页工具区/人格提示/账号卡包成卡区，主题页卡片 padding 统一 16、标题 mb10，低负载卡去重标题。",
-    "1.14.11：P2-1 第四站——电脑页休眠选项热区 44 且间距统一，关于页 hero 主卡 16 / 设置卡 12-14 分层，P2-1 全 8 页收口。"
+    "1.14.11：P2-1 第四站——电脑页休眠选项热区 44 且间距统一，关于页 hero 主卡 16 / 设置卡 12-14 分层，P2-1 全 8 页收口。",
+    "1.14.12：P2-3 会话页批量入口收口——「一键归档 / 批量操作 / 导入」合并为「批量 ▾」下拉，菜单项 44px。"
   ]
 }

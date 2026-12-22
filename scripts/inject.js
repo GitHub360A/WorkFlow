@@ -12012,10 +12012,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         '<span class="wbs-sess-auto-all-box" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="12" height="12" rx="2"/><path class="wbs-sess-auto-all-check" d="m4.5 8 2.2 2.2L11.5 5.5"/></svg></span>' +
         '<span class="wbs-sess-auto-all-label">同步定时任务</span>' +
         '</button>' +
-        '<button class="wbs-sess-bbtn" type="button" id="wbs-sess-archive-idle" title="归档长期未活动的会话">一键归档</button>' +
         '<button class="wbs-sess-bbtn" type="button" id="wbs-sess-archived-toggle" title="查看或返回已归档会话">已归档</button>' +
-        '<button class="wbs-sess-bbtn" type="button" id="wbs-sess-batch">批量操作</button>' +
-        '<button class="wbs-sess-bbtn" type="button" id="wbs-sess-import" title="从加密文件导入会话">' + IMPORT_ICON + '<span>导入</span></button>' +
+        '<div class="wbs-sess-menu" id="wbs-sess-menu">' +
+        '<button class="wbs-sess-bbtn wbs-sess-menu-btn" type="button" id="wbs-sess-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="wbs-sess-menu-pop" title="批量操作、一键归档、导入会话"><span>批量</span><svg class="wbs-sess-menu-caret" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>' +
+        '<div class="wbs-sess-menu-pop" id="wbs-sess-menu-pop" role="menu" aria-label="批量操作菜单" hidden>' +
+        '<button class="wbs-sess-menu-item" type="button" role="menuitem" id="wbs-sess-batch" title="进入批量模式，勾选会话后同步 / 导出 / 归档 / 删除"><svg class="wbs-sess-menu-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 11 2.2 2.2L13 9"/></svg><span class="wbs-sess-menu-text">批量操作<i class="wbs-sess-menu-hint">勾选会话后同步 / 导出 / 归档 / 删除</i></span></button>' +
+        '<button class="wbs-sess-menu-item" type="button" role="menuitem" id="wbs-sess-archive-idle" title="归档长期未活动的会话"><svg class="wbs-sess-menu-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.2"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg><span class="wbs-sess-menu-text">一键归档<i class="wbs-sess-menu-hint">按未活动天数批量归档，可在「已归档」还原</i></span></button>' +
+        '<button class="wbs-sess-menu-item" type="button" role="menuitem" id="wbs-sess-import" title="从加密文件导入会话">' + IMPORT_ICON + '<span class="wbs-sess-menu-text">导入会话<i class="wbs-sess-menu-hint">从 .wds / JSON 加密文件恢复</i></span></button>' +
+        '</div></div>' +
+
+
         '<div class="wbs-usage-segment wbs-sess-viewseg" id="wbs-sess-view-seg" role="group" aria-label="会话视图">' +
         '<button class="wbs-sess-seg-btn active" type="button" aria-pressed="true" data-view="space" title="按工作空间分组显示">按空间</button>' +
         '<button class="wbs-sess-seg-btn" type="button" aria-pressed="false" data-view="time" title="按最近活动时间显示">按时间</button>' +
@@ -13056,7 +13062,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     // 批量模式保留顶部筛选和工具栏，禁用控件并在下方显示批量操作。
     function setSessBatchBar(on) {
       var bar = sessionsPane.querySelector('#wbs-sess-batchbar');
-      sessionsPane.querySelectorAll('.wbs-sess-filters button,.wbs-sess-filters select,#wbs-sess-batch,#wbs-sess-import,#wbs-sess-archive-idle,#wbs-sess-archived-toggle,#wbs-sess-view-seg button,#wbs-sess-official-scope-select,#wbs-sess-sync-mode-select').forEach(function (control) {
+      sessionsPane.querySelectorAll('.wbs-sess-filters button,.wbs-sess-filters select,#wbs-sess-batch,#wbs-sess-import,#wbs-sess-archive-idle,#wbs-sess-archived-toggle,#wbs-sess-menu-btn,#wbs-sess-view-seg button,#wbs-sess-official-scope-select,#wbs-sess-sync-mode-select').forEach(function (control) {
         control.disabled = !!on;
       });
       if (typeof updateSessionAccountSelect === 'function') updateSessionAccountSelect();
@@ -13064,7 +13070,48 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (bar) bar.style.display = on ? 'flex' : 'none';
     }
 
+    // 批量入口：一个按钮 + 下拉菜单（Esc / 点外部收起，菜单项点完即收）
+    function wireSessMenu() {
+      var menu = sessionsPane.querySelector('#wbs-sess-menu');
+      var btn = sessionsPane.querySelector('#wbs-sess-menu-btn');
+      var pop = sessionsPane.querySelector('#wbs-sess-menu-pop');
+      if (!menu || !btn || !pop) return;
+      function setOpen(open) {
+        sessionsState.sessMenuOpen = !!open;
+        pop.hidden = !open;
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (menu.classList) menu.classList.toggle('is-open', !!open);
+        if (open) {
+          var first = pop.querySelector('.wbs-sess-menu-item:not(:disabled)');
+          if (first && first.focus) first.focus();
+        }
+      }
+      btn.addEventListener('click', function (event) {
+        event.stopPropagation();
+        if (btn.disabled) return;
+        setOpen(!sessionsState.sessMenuOpen);
+      });
+      pop.addEventListener('click', function (event) { event.stopPropagation(); });
+      Array.prototype.forEach.call(pop.querySelectorAll('.wbs-sess-menu-item'), function (item) {
+        item.addEventListener('click', function () { setOpen(false); });
+      });
+      document.addEventListener('pointerdown', function (event) {
+        if (!sessionsState.sessMenuOpen) return;
+        if (menu.contains(event.target)) return;
+        setOpen(false);
+      });
+      sessionsPane.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape' || !sessionsState.sessMenuOpen) return;
+        event.preventDefault();
+        setOpen(false);
+        if (btn.focus) btn.focus();
+      });
+      // 任何状态重绘后菜单收起，避免挂在被禁用的按钮上
+      sessionsState.closeSessMenu = function () { if (sessionsState.sessMenuOpen) setOpen(false); };
+    }
+
     function wireSessionsPane() {
+      wireSessMenu();
       var exportCard = sessionsPane.querySelector('#wbs-sess-export-progress');
       if (exportCard) {
         sessionsState.exportModal = exportCard;
@@ -23091,6 +23138,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-pane[data-pane="account"] .wbs-persona-help{min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}',
     '.wbs-pane[data-pane="account"] .wbs-acct-eye{min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}',
     '.wbs-pane[data-pane="account"] .wbs-acct-io{min-width:32px;min-height:32px}',
+    /* P2-3（1.14.12）：会话页「批量」入口 + 下拉菜单 */
+    '.wbs-sess-menu{position:relative;display:inline-flex}',
+    '.wbs-sess-menu-btn{display:inline-flex;align-items:center;gap:4px}',
+    '.wbs-sess-menu-btn .wbs-sess-menu-caret{opacity:.72;transition:transform .15s ease}',
+    '.wbs-sess-menu.is-open .wbs-sess-menu-caret{transform:rotate(180deg)}',
+    '.wbs-sess-menu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:60;min-width:238px;padding:6px;display:flex;flex-direction:column;gap:2px;border-radius:12px;border:1px solid rgba(0,0,0,.1);background:var(--wb-bg-primary,#fff);box-shadow:0 14px 36px rgba(0,0,0,.18)}',
+    '.wbs-sess-menu-pop[hidden]{display:none}',
+    '.wbs-sess-menu-item{display:flex;align-items:flex-start;gap:10px;width:100%;min-height:44px;padding:9px 10px;border:none;border-radius:9px;background:transparent;text-align:left;cursor:pointer;color:var(--wb-text-primary,#111);font-size:13px}',
+    '.wbs-sess-menu-item:hover{background:rgba(0,0,0,.055)}',
+    '.wbs-sess-menu-item:disabled{opacity:.45;cursor:not-allowed}',
+    '.wbs-sess-menu-ico{flex:0 0 auto;width:15px;height:15px;margin-top:2px;color:var(--wb-icon-secondary,#666)}',
+    '.wbs-sess-menu-item>svg{flex:0 0 auto;width:15px;height:15px;margin-top:2px}',
+    '.wbs-sess-menu-text{display:flex;flex-direction:column;gap:2px;min-width:0;line-height:1.25}',
+    '.wbs-sess-menu-hint{font-style:normal;font-size:11.5px;line-height:1.4;color:var(--wb-icon-tertiary,#999)}',
   ].join('');
   (document.head || document.documentElement).appendChild(css);
 
