@@ -711,8 +711,8 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 //         正在使用的账号（含多设备），避免 WorkFlow 与官方客户端交替轮换 refresh
 //         token 互相顶成 revoked；切号前等待进行中的刷新落盘并备份实时登录态。
 // SemVer 2.0.0：PATCH 只放修复；兼容新增功能用 MINOR（1.3.0 起按此执行）。
-const DAEMON_VERSION = '1.15.0';
-const DAEMON_BUILD_ID = 'local-1.15.0-202612221730';
+const DAEMON_VERSION = '1.15.1';
+const DAEMON_BUILD_ID = 'local-1.15.1-202612221914';
 configureAutomationRuntime({version: DAEMON_VERSION, profileId: PROFILE.id, platform: process.platform});
 const automationDiscovery = createAutomationDiscovery({
   // Public source metadata is shared; compatibility and installed tasks stay profile-specific.
@@ -11732,6 +11732,39 @@ const BUILTIN_THEMES = {
   },
 };
 
+/**
+ * 主题双色小样（P2-2）：只取主题定义里真实存在的色值。
+ * 缺色就跳过该主题——前端会退到页面 CSSOM 里的官方调色板，绝不硬编码假色。
+ */
+function themePalettes() {
+  const pick = (colors, keys) => {
+    for (const key of keys) {
+      const raw = colors[key];
+      if (!raw) continue;
+      const value = String(raw).trim();
+      if (!value || value === 'transparent' || value === 'inherit') continue;
+      if (value.startsWith('var(') || value.startsWith('color-mix(') || value.startsWith('linear-gradient(')) continue;
+      if (!/^#|^rgba?\(|^hsla?\(/i.test(value)) continue;
+      return value;
+    }
+    return '';
+  };
+  const out = {};
+  for (const t of listThemes()) {
+    let def = null;
+    try { def = getTheme(t.id); } catch (_) { def = null; }
+    const colors = (def && def.colors) || {};
+    const bg = pick(colors, ['--wb-bg-primary']);
+    const surface = pick(colors, ['--wb-bg-secondary', '--wb-bg-tertiary', '--wb-color-bg-secondary-default']);
+    const accent = pick(colors, [
+      '--wb-color-text-brand-default', '--wb-brand-primary', '--wb-palette-brand-8',
+      '--wb-button-primary-bg', '--wb-accent-blue', '--wb-status-info',
+    ]);
+    if (!bg || !accent) continue;
+    out[t.id] = { bg, surface: surface || bg, accent, dark: !!t.dark };
+  }
+  return out;
+}
 /** 主题列表（内置 + 用户自定义；自定义文件与内置同名时以文件为准，不重复列出） */
 function listThemes() {
   const themes = Object.values(BUILTIN_THEMES).map((t) => ({ id: t.id, name: t.name, author: t.author, dark: t.dark, builtin: true }));
@@ -15416,6 +15449,14 @@ function handleApi(req, res) {
       .catch((e) => json(res, 500, { ok: false, error: e.message }));
   }
 
+  // 主题双色小样（P2-2）：返回主题定义里真实存在的底色/强调色；官方浅色/深色由面板从页面 CSSOM 取。
+  if (req.method === 'GET' && p === '/api/theme-palettes') {
+    try {
+      return json(res, 200, { ok: true, palettes: themePalettes() });
+    } catch (e) {
+      return json(res, 500, { ok: false, error: e.message });
+    }
+  }
   // 主题列表（内置 + 用户自定义）
   if (req.method === 'GET' && p === '/api/themes') {
     try {

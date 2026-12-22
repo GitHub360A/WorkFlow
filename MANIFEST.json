@@ -1,6 +1,6 @@
 {
   "product": "WorkFlow",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "launcher": {
     "name": "WorkFlowLauncher",
     "version": "1.15.0",
@@ -8,7 +8,7 @@
   },
   "daemon": {
     "version": "1.15.0",
-    "buildId": "local-1.15.0-202612221730",
+    "buildId": "local-1.15.1-202612221914",
     "file": "scripts/daemon.js"
   },
   "runtime": {
@@ -18,7 +18,7 @@
     "ref": "main",
     "dir": "E:\\workbuddy\\WorkFlow\\build\\src\\expanded\\WorkDaddy-main"
   },
-  "builtAt": "2026-12-22T17:30:38",
+  "builtAt": "2026-12-22T19:14:12",
   "builtBy": "DESKTOP-IJAHMQT",
   "deviations": [
     "本项目为 WorkDaddy（AGPL-3.0）的本地改名衍生版：品牌、脚本名、环境变量前缀(WFSWITCH_)、API 头(x-workflow-token)、数据目录(WorkFlow) 均已更名；未对外分发，不代表官方。",
@@ -46,6 +46,10 @@
     "1.15.0（P3-S1c）：电脑页原生 radio 改 opacity .01，整行可点且热区可度量。",
     "1.15.0（P3-S2）：新增统一弹层 wbsDialog；会话导入改为三步引导（确认文件 / 密码 / 结果结算）。",
     "1.15.0（P3-S3）：Esc 收起面板并加底部一行提示；错误文案三层口径（现象/为什么/下一步），技术词只进日志。",
-    "1.15.0（P3-S3b）：Esc 守卫只看可见的弹层/浮层，隐藏的常驻弹窗不再挡住收起。"
+    "1.15.0（P3-S3b）：Esc 守卫只看可见的弹层/浮层，隐藏的常驻弹窗不再挡住收起。",
+    "1.15.1（P2-2 收口）：主题外观改 2 列卡片并显示真实双色小样（自定义主题读 themes 定义，官方浅色/深色读页面 CSSOM 调色板）；壁纸随机轮换新增轮换计划块（模式/间隔/倒计时/进度/张数）。",
+    "1.15.1（P2-2 修正）：轮换计划块的倒计时/进度条改为每秒按真实 nextAt 本地重算，面板重开也立即对齐，避免停在旧文案。",
+    "1.15.1（P2-2 修正二）：轮换计划的时长格式化函数改名 formatRotationRemain，修掉与账号轮换提示同名函数撞车导致的「1 分钟后后切换」。",
+    "1.15.1（P2-2 视觉收口）：轮换计划块的进度条与「运行中」徽章改用主题强调色（不再落到 WorkBuddy 紫色 --wbs-primary），卡片内边距 12、外边距 8 对齐 8pt 网格。"
   ]
 }

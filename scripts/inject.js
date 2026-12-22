@@ -14738,7 +14738,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         '<div class="wbs-wallpaper-interval"><label for="wbs-wallpaper-interval">切换间隔</label><select id="wbs-wallpaper-interval"><option value="1">1 分钟</option><option value="3">3 分钟</option><option value="5">5 分钟</option><option value="10" selected>10 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="custom">自定义</option></select>' +
         '<label id="wbs-wallpaper-custom-wrap" hidden><input type="number" id="wbs-wallpaper-minutes" min="1" max="1440" step="1" value="10" aria-label="自定义切换间隔（分钟）"><span>分钟</span></label></div>' +
         '<div class="wbs-wallpaper-actions"><button type="button" id="wbs-wallpaper-next" class="wbs-wallpaper-button">立即换一张</button><span class="wbs-wallpaper-status" id="wbs-wallpaper-status" role="status" aria-live="polite"></span></div>' +
-        '<div class="wbs-wallpaper-hint">仅读取此文件夹内的 PNG / JPG / WebP，不复制或修改原文件；自动跳过超过 20MB 或 1600 万像素的图片。</div>' +
+        '<div class="wbs-rot-plan" id="wbs-rot-plan">' +
+        '<div class="wbs-rot-plan-head"><span class="wbs-rot-plan-title">轮换计划</span><span class="wbs-rot-plan-state" id="wbs-rot-plan-state">—</span></div>' +
+        '<div class="wbs-rot-track"><span class="wbs-rot-track-fill" id="wbs-rot-fill"></span></div>' +
+        '<div class="wbs-rot-meta"><span id="wbs-rot-mode">—</span><span id="wbs-rot-interval">—</span><span id="wbs-rot-next">—</span></div>' +
+        '</div>' +        '<div class="wbs-wallpaper-hint">仅读取此文件夹内的 PNG / JPG / WebP，不复制或修改原文件；自动跳过超过 20MB 或 1600 万像素的图片。</div>' +
         '</div><div id="wbs-wallpaper-manual">' +
         '<div class="wbs-bg-upload" id="wbs-bg-upload" title="点击选择图片，或拖拽到此处"><span class="wbs-bg-upload-ico">+</span><span>点击或拖拽上传壁纸</span><span class="wbs-bg-upload-hint">支持 PNG / JPG / WebP，自动压缩；可添加多张</span></div>' +
         '<div class="wbs-wallpapers wbs-custom-wallpapers" id="wbs-custom-wallpapers"><div class="wbs-wp-loading">壁纸加载中…</div></div>' +
@@ -15504,6 +15508,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     // 主题 pane 事件绑定（元素在 buildThemePane 之后才存在，延迟到首次切换时绑定）
     function wireThemePane() {
+      refreshThemeChips();
       var themeSwitch = themePane.querySelector('#wbs-theme-takeover');
       if (themeSwitch) {
         themeSwitch.checked = sessState.themeTakeover;
@@ -15755,6 +15760,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var wallpaperRotationBusy = false;
     var wallpaperRotationDraft = false;
     var wallpaperRotationReadSerial = 0;
+    // 最近一次真实轮换状态（供每秒本地重算倒计时，不再重复请求）
+    var wallpaperRotationPlanInfo = null;
     function renderWallpaperRotation(info) {
       if (!alive || !themePane || !info) return;
       var previous = wallpaperRotationState;
@@ -15785,6 +15792,55 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       status.title = status.textContent;
       status.dataset.error = info.error ? '1' : '0';
       themePane.querySelector('#wbs-wallpaper-next').disabled = wallpaperRotationBusy || !random || !info.directory || info.paused;
+      renderRotationPlan(info);
+    }
+    /* P2-2 收口（1.15.1）：轮换计划可视化——只读 /api/wallpaper-rotation 的真实字段，
+       模式 / 间隔 / 下次切换倒计时 / 已选文件夹张数；没有计划就如实说没有。 */
+    function formatRotationRemain(ms) {
+      var sec = Math.max(0, Math.round(ms / 1000));
+      if (sec < 60) return sec + ' 秒';
+      var min = Math.floor(sec / 60);
+      if (min < 60) return min + ' 分' + (sec % 60 ? ' ' + (sec % 60) + ' 秒' : '');
+      var hour = Math.floor(min / 60);
+      return hour + ' 小时' + (min % 60 ? ' ' + (min % 60) + ' 分' : '');
+    }
+    function renderRotationPlan(info) {
+      if (!alive || !themePane || !info) return;
+      wallpaperRotationPlanInfo = info;
+      var box = themePane.querySelector('#wbs-rot-plan');
+      if (!box) return;
+      var modeEl = box.querySelector('#wbs-rot-mode');
+      var intervalEl = box.querySelector('#wbs-rot-interval');
+      var nextEl = box.querySelector('#wbs-rot-next');
+      var stateEl = box.querySelector('#wbs-rot-plan-state');
+      var fill = box.querySelector('#wbs-rot-fill');
+      var random = info.mode === 'random';
+      var paused = !!info.paused;
+      var nextAt = Number(info.nextAt) || 0;
+      var intervalMs = (Number(info.intervalMinutes) || 0) * 60000;
+      var remain = nextAt ? nextAt - Date.now() : 0;
+      var count = Number(info.count) || 0;
+      modeEl.textContent = random ? '文件夹随机' : '手动应用';
+      intervalEl.textContent = '间隔 ' + (Number(info.intervalMinutes) || 0) + ' 分钟';
+      if (!random) nextEl.textContent = '不会自动切换';
+      else if (paused) nextEl.textContent = '已暂停';
+      else if (!info.directory) nextEl.textContent = '待选择文件夹';
+      else if (!nextAt) nextEl.textContent = '等待首次应用';
+      else if (remain <= 0) nextEl.textContent = '正在切换';
+      else nextEl.textContent = formatRotationRemain(remain) + '后切换';
+      var state = 'idle', stateText = '待设置';
+      if (!random) { state = 'manual'; stateText = '手动'; }
+      else if (paused) { state = 'paused'; stateText = '已暂停'; }
+      else if (!info.directory) { state = 'idle'; stateText = '待设置'; }
+      else if (info.error) { state = 'error'; stateText = '出错'; }
+      else { state = 'running'; stateText = count ? count + ' 张' : '空文件夹'; }
+      stateEl.textContent = stateText;
+      stateEl.setAttribute('data-state', state);
+      var pct = 0;
+      if (state === 'running' && nextAt && intervalMs > 0) {
+        pct = Math.min(100, Math.max(0, 100 - Math.round(remain / intervalMs * 100)));
+      }
+      fill.style.width = (state === 'running' ? pct : 0) + '%';
     }
     function loadWallpaperRotation() {
       if (!themePane || !themePane.querySelector('#wbs-wallpaper-random') || wallpaperRotationBusy || wallpaperRotationDraft) return;
@@ -15855,6 +15911,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       loadWallpaperRotation();
     }
     setBuildInterval(function () { if (state.open && themePane && themePane.style.display !== 'none') loadWallpaperRotation(); }, 15000);
+    // 倒计时/进度条每秒按真实 nextAt 本地重算（零额外请求）；数据本身由上面 15 秒定时器对齐
+    setBuildInterval(function () {
+      if (!state.open || !themePane || themePane.style.display === 'none') return;
+      if (!wallpaperRotationPlanInfo || wallpaperRotationBusy) return;
+      renderRotationPlan(wallpaperRotationPlanInfo);
+    }, 1000);
 
     // 官方壁纸网格：加载 /api/wallpapers，渲染缩略图，点击切换背景图
     // file:// 页面无法直接 <img src="http://...">（Electron 拦截），改为 fetch → blob → objectURL 预览
@@ -16417,6 +16479,96 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         dark = dark || body && (body.getAttribute('data-vscode-theme-kind') === 'vscode-dark' || body.getAttribute('data-vscode-theme-name') === 'IDE Night');
         return dark ? 'dark' : 'default';
       } catch (_) { return null; }
+    }
+    /* P2-2 收口（1.15.1）：主题卡双色小样。
+       自定义/内置主题色取自 daemon 的 /api/theme-palettes（读 themes 定义，缺色不返回）；
+       官方浅色/深色取自本页 CSSOM 里 WorkBuddy 自带的调色板规则（只读，换肤不改规则文本）。
+       任何一路拿不到色就不画小样，不拿假色顶。 */
+    var themePaletteCache = null;
+    function officialPaletteFromCssom() {
+      var light = null, dark = null;
+      function take(rules, depth) {
+        for (var i = 0; i < rules.length; i++) {
+          var r = rules[i];
+          try {
+            if (r.style && r.style.getPropertyValue) {
+              var sel = String(r.selectorText || '');
+              var w100 = r.style.getPropertyValue('--wb-palette-white-100').trim();
+              var g3 = r.style.getPropertyValue('--wb-palette-gray-3').trim();
+              var b8 = r.style.getPropertyValue('--wb-palette-brand-8').trim();
+              if (!light && w100 && g3 && /:root/.test(sel)) light = { bg: w100, surface: g3, accent: b8 };
+              if (!dark && w100 && g3 && (/\[data-theme="dark"\]/.test(sel) || /\bcb-dark\b/.test(sel) || /IDE Night/.test(sel))) {
+                dark = { bg: g3, surface: w100, accent: b8 };
+              }
+            }
+            if (r.cssRules && depth < 4) take(r.cssRules, depth + 1);
+          } catch (_) {}
+        }
+      }
+      for (var s = 0; s < document.styleSheets.length; s++) {
+        try { if (document.styleSheets[s].cssRules) take(document.styleSheets[s].cssRules, 0); } catch (_) {}
+      }
+      return { light: light, dark: dark };
+    }
+    function loadThemePalettes(force) {
+      if (themePaletteCache && !force) return Promise.resolve(themePaletteCache);
+      var official = null;
+      try { official = officialPaletteFromCssom(); } catch (_) {}
+      function merge(list) {
+        var pal = {};
+        Object.keys(list || {}).forEach(function (key) { pal[key] = list[key]; });
+        if (official && official.light && !pal['default']) {
+          pal['default'] = { bg: official.light.bg, surface: official.light.surface, accent: official.light.accent, dark: false };
+        }
+        if (official && official.dark && !pal['dark']) {
+          pal['dark'] = { bg: official.dark.bg, surface: official.dark.surface, accent: official.dark.accent, dark: true };
+        }
+        if (official && official.light && official.dark && !pal['system']) {
+          pal['system'] = { bg: official.light.bg, surface: official.light.surface, accent: official.dark.bg, split: true };
+        }
+        return pal;
+      }
+      return api('/api/theme-palettes').then(function (d) {
+        themePaletteCache = merge(d && d.palettes);
+        return themePaletteCache;
+      }).catch(function () {
+        if (!official || !official.light || !official.dark) return null;
+        themePaletteCache = merge({});
+        return themePaletteCache;
+      });
+    }
+    function refreshThemeChips(force) {
+      if (!themePane) return;
+      var seg = themePane.querySelector('#wbs-theme-seg');
+      if (!seg) return;
+      loadThemePalettes(force).then(function (pal) {
+        if (!pal || !alive) return;
+        seg.querySelectorAll('.wbs-theme-opt').forEach(function (label) {
+          var input = label.querySelector('input[name="wbs-theme"]');
+          var id = input ? input.value : '';
+          var colors = pal[id];
+          var chip = label.querySelector('.wbs-theme-chip');
+          if (!colors || !colors.bg || !colors.accent) {
+            if (chip && chip.parentNode) chip.parentNode.removeChild(chip);
+            return;
+          }
+          if (!chip) {
+            chip = document.createElement('i');
+            chip.className = 'wbs-theme-chip';
+            chip.setAttribute('aria-hidden', 'true');
+            var span = label.querySelector('span');
+            if (span) label.insertBefore(chip, span); else label.appendChild(chip);
+          }
+          chip.style.background = colors.split
+            ? 'linear-gradient(90deg,' + colors.bg + ' 0 50%,' + colors.accent + ' 50% 100%)'
+            : 'linear-gradient(135deg,' + colors.bg + ' 0 50%,' + colors.accent + ' 50% 100%)';
+          chip.setAttribute('data-bg', colors.bg);
+          chip.setAttribute('data-accent', colors.accent);
+          chip.title = id === 'system'
+            ? '跟随系统：浅色 ' + colors.bg + ' / 深色 ' + colors.accent
+            : (colors.dark ? '深色底色 ' : '浅色底色 ') + colors.bg + ' · 强调 ' + colors.accent;
+        });
+      });
     }
     function loadThemes() {
       var serial = themeSelectionSerial;
@@ -23036,6 +23188,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-wp-custom .wbs-wp-badge{background:rgba(0,0,0,.35)}',
     /* 主题切换 segmented（默认 / WorkFlow / 官方内置深色主题）：样式与下方壁纸来源切换按钮统一 */
     '.wbs-theme-seg{display:flex;background:var(--wb-bg-tertiary,#f0f0f0);border-radius:10px;padding:3px;gap:3px;margin-bottom:8px}',
+    // P2-2 收口：主题外观改 2 列卡片（只作用于 #wbs-theme-seg，机器人/语言两处保持原样）
+    '#wbs-theme-seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:transparent;padding:0}',
+    '#wbs-theme-seg .wbs-theme-opt{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 10px;border:1px solid var(--wb-border-subtle,rgba(0,0,0,.1));border-radius:14px;background:var(--wb-bg-secondary,rgba(255,255,255,.6));color:var(--wb-color-text-secondary,#666);font-size:12px;text-align:left}',
+    '#wbs-theme-seg .wbs-theme-opt.active{border-color:var(--wbs-primary,var(--wb-border-strong,rgba(0,0,0,.3)));background:var(--wbs-primary-soft,rgba(0,0,0,.05));color:var(--wb-color-text-primary,#111);font-weight:600}',
+    '.wbs-theme-chip{display:inline-block;flex:0 0 auto;width:16px;height:16px;border-radius:5px;border:1px solid var(--wb-border-default,rgba(0,0,0,.14));box-shadow:inset 0 1px 0 rgba(255,255,255,.18)}',
+    '.wbs-rot-plan{margin:8px 0 0;padding:12px;border:1px solid var(--wb-border-subtle,rgba(0,0,0,.08));border-radius:14px;background:var(--wb-bg-secondary,rgba(0,0,0,.03))}',
+    '.wbs-rot-plan-head{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+    '.wbs-rot-plan-title{font-size:12px;font-weight:600;color:var(--wb-color-text-primary,#222)}',
+    '.wbs-rot-plan-state{font-size:11px;line-height:18px;padding:0 6px;border-radius:8px;background:var(--wb-bg-tertiary,rgba(0,0,0,.06));color:var(--wb-color-text-secondary,#666)}',
+    '.wbs-rot-plan-state[data-state="running"]{background:var(--wbs-primary-soft,rgba(0,194,154,.12));color:var(--wb-color-text-brand-default,#00a37f)}',
+    '.wbs-rot-plan-state[data-state="error"]{background:rgba(240,64,65,.12);color:#f04041}',
+    '.wbs-rot-track{margin:8px 0 6px;height:4px;border-radius:999px;background:var(--wb-bg-tertiary,rgba(0,0,0,.08));overflow:hidden}',
+    '.wbs-rot-track-fill{display:block;height:100%;width:0;border-radius:999px;background:var(--wb-color-text-brand-default,#00c29a);transition:width .3s ease}',
+    '.wbs-rot-meta{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:11px;line-height:18px;color:var(--wb-color-text-secondary,#666)}',
     '.wbs-theme-option{position:relative;text-align:center;line-height:normal}.wbs-theme-option input{position:absolute;opacity:0;width:1px;height:1px}.wbs-theme-option:has(input:focus-visible){outline:2px solid var(--wb-icon-secondary);outline-offset:1px}',
     '.wbs-theme-opt{flex:1;min-width:0;padding:6px 4px;border:none;border-radius:8px;background:transparent;color:var(--wb-icon-secondary,#666);font-size:12px;font-weight:600;cursor:pointer;transition:all .15s;font-family:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '#wbs-theme-seg .wbs-theme-option:has(input[value="system"]){flex:1.5}',
