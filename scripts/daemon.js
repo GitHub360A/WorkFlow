@@ -3691,6 +3691,7 @@ async function connectCdp() {
       cdp.connected = true;
       cdp.error = null;
       cdp.targetUrl = target.url || '';
+      try { noteWorkBuddyVersion(cdp.targetUrl); } catch (_) {}
       cdp.targetTitle = target.title || '';
       cdp.targetDescription = target.description || '';
       // Target ids survive a transient WebSocket reconnect but change with a
@@ -17377,6 +17378,19 @@ function handleApi(req, res) {
     }
   }
 
+  // WorkBuddy 版本跟踪 + 页面兼容自检结果（应对客户端升级导致的结构性失效）
+  if (req.method === 'GET' && (p === '/api/compat-wb' || p === '/api/compat-wb/')) {
+    try {
+      return json(res, 200, workBuddyCompatSnapshot());
+    } catch (e) {
+      return json(res, 200, { ok: false, error: e.message });
+    }
+  }
+  if (req.method === 'POST' && (p === '/api/compat-report' || p === '/api/compat-report/')) {
+    return readBody(req).then((body) => json(res, 200, { ok: true, saved: appendCompatReport(body) }))
+      .catch((e) => json(res, 400, { ok: false, error: e.message }));
+  }
+
   // 当前账号 uid（轻量，不触发签到），供暂存等功能取用户标识
   if (req.method === 'GET' && (p === '/api/current' || p === '/api/current/')) {
     try {
@@ -18029,6 +18043,90 @@ function chainHealthSnapshot() {
   return snapshot;
 }
 // [health-chain:end]
+
+// [compat-wb:begin]
+// WorkBuddy 版本跟踪：目标 URL 形如 file:///D:/Program Files/WorkBuddy/versions/5.13.2/resources/app.asar/renderer/index.html
+// 版本变了就意味着界面结构可能变（我们已经吃过一次：5.13 把决策卡从 button 改成 div._optionItem_）。
+// 这里只做记录与告警日志，不改任何行为；页面侧自检结果落 compat-report.jsonl，形成「哪天升的级、哪项先坏」的时间线。
+function parseWorkBuddyVersionFromUrl(url) {
+  const m = String(url || '').match(/\/versions\/([^/]+)\//);
+  return m ? m[1] : '';
+}
+function wbVersionFilePath() {
+  return path.join(DATA_DIR, 'wb-version.json');
+}
+function noteWorkBuddyVersion(url) {
+  const version = parseWorkBuddyVersionFromUrl(url);
+  if (!version) return null;
+  const file = wbVersionFilePath();
+  let prev = null;
+  try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) {}
+  const now = new Date().toISOString();
+  try {
+    if (prev && prev.version === version) {
+      prev.lastSeenAt = now;
+      fs.writeFileSync(file, JSON.stringify(prev, null, 2));
+      return prev;
+    }
+    const rec = {
+      version,
+      firstSeenAt: now,
+      lastSeenAt: now,
+      previous: prev && prev.version ? prev.version : '',
+      changedAt: prev && prev.version ? now : '',
+      history: ((prev && prev.history) || []).concat([{ at: now, from: prev && prev.version ? prev.version : '', to: version }]).slice(-10),
+    };
+    fs.writeFileSync(file, JSON.stringify(rec, null, 2));
+    if (prev && prev.version && prev.version !== version) {
+      log(`[compat] WorkBuddy 版本变化 ${prev.version} → ${version}（界面结构可能变，请跑一次兼容自检）`);
+    } else {
+      log(`[compat] WorkBuddy 首次记录版本 ${version}`);
+    }
+    return rec;
+  } catch (e) {
+    log(`[compat] 版本记账失败：${e.message}`);
+    return null;
+  }
+}
+function workBuddyCompatSnapshot() {
+  let wb = null;
+  try { wb = JSON.parse(fs.readFileSync(wbVersionFilePath(), 'utf8')); } catch (_) {}
+  let latest = null;
+  let reports24h = 0;
+  const bad24h = [];
+  try {
+    const lines = fs.readFileSync(path.join(DATA_DIR, 'compat-report.jsonl'), 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const r = JSON.parse(line);
+        latest = r;
+        if (Date.now() - Date.parse(r.at || 0) < 86400000) {
+          reports24h += 1;
+          if (r.bad) bad24h.push({ at: r.at, bad: r.bad, wbVersion: r.wbVersion || '' });
+        }
+      } catch (_) {}
+    }
+  } catch (_) {}
+  return { ok: true, wb: wb || null, latest, reports24h, bad24h: bad24h.slice(-5) };
+}
+function appendCompatReport(body) {
+  const rec = {
+    at: String((body && body.at) || new Date().toISOString()).slice(0, 40),
+    wbVersion: String((body && body.wbVersion) || '').slice(0, 40),
+    wbChangedAt: String((body && body.wbChangedAt) || '').slice(0, 40),
+    bad: Number((body && body.bad) || 0),
+    checks: Array.isArray(body && body.checks) ? body.checks.slice(0, 12).map((c) => ({
+      id: String(c && c.id || '').slice(0, 40),
+      ok: !!(c && c.ok),
+      detail: String(c && c.detail || '').slice(0, 80),
+    })) : [],
+  };
+  try { fs.appendFileSync(path.join(DATA_DIR, 'compat-report.jsonl'), JSON.stringify(rec) + '\n'); } catch (_) {}
+  if (rec.bad) log(`[compat] 自检未通过 ${rec.bad} 项（WorkBuddy ${rec.wbVersion || '未知'}）：${rec.checks.filter((c) => !c.ok).map((c) => c.id).join(',')}`);
+  return rec;
+}
+// [compat-wb:end]
 
 function startServer() {
   const server = http.createServer((req, res) => {
