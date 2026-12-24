@@ -17368,6 +17368,15 @@ function handleApi(req, res) {
     });
   }
 
+  // 守护健康：面板「关于 · 守护健康」卡读这一处 —— 不用命令行也能看出链是不是掉了
+  if (req.method === 'GET' && (p === '/api/health-chain' || p === '/api/health-chain/')) {
+    try {
+      return json(res, 200, chainHealthSnapshot());
+    } catch (e) {
+      return json(res, 200, { ok: false, error: e.message });
+    }
+  }
+
   // 当前账号 uid（轻量，不触发签到），供暂存等功能取用户标识
   if (req.method === 'GET' && (p === '/api/current' || p === '/api/current/')) {
     try {
@@ -17962,6 +17971,55 @@ function restoreSleepMode() {
     }
   } catch (_) {}
 }
+
+// [health-chain:begin]
+// 链健康快照：把「守护是否活着、心跳几秒前、近 24h 自愈几次、最近一次异常存证」整理成
+// 一个只读 JSON，面板「关于 · 守护健康」卡直接渲染，机主不用命令行也能判断链有没有掉。
+// 判活口径：心跳年龄 ≤ 90 秒算活（watchdog 每 30 秒写一次，允许丢一拍）。
+const HEALTH_HEARTBEAT_MAX_AGE_S = 90;
+function chainHealthSnapshot() {
+  const snapshot = {
+    ok: true,
+    at: new Date().toISOString(),
+    daemon: { pid: process.pid, version: DAEMON_VERSION, uptimeS: Math.round(process.uptime()), port: Number(process.env.WFSWITCH_PORT || 17900) },
+    watchdog: { pid: null, alive: false, heartbeatAt: null, ageS: null, daemonPid: null },
+    keepalive: { stateFile: false, lastRunAt: null, lastAction: null, relaunch24h: 0 },
+    incidents: { count: 0, latest: null },
+  };
+  const healthDir = process.env.WFSWITCH_HEALTH_DIR || path.dirname(DATA_DIR);
+  try {
+    const heartbeat = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'watchdog.heartbeat'), 'utf8'));
+    snapshot.watchdog.pid = heartbeat.pid || null;
+    snapshot.watchdog.heartbeatAt = heartbeat.at || null;
+    snapshot.watchdog.daemonPid = heartbeat.daemonPid || null;
+    const age = heartbeat.at ? Math.round((Date.now() - Date.parse(heartbeat.at)) / 1000) : null;
+    snapshot.watchdog.ageS = Number.isFinite(age) ? age : null;
+    snapshot.watchdog.alive = Number.isFinite(age) && age <= HEALTH_HEARTBEAT_MAX_AGE_S;
+  } catch (_) { /* 老版本还没有心跳文件，按"未知"返回 */ }
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'keepalive-state.json'), 'utf8'));
+    snapshot.keepalive.stateFile = true;
+    snapshot.keepalive.lastRunAt = state.at || null;
+    snapshot.keepalive.lastAction = state.action || null;
+  } catch (_) {}
+  try {
+    const lines = fs.readFileSync(path.join(healthDir, 'keepalive.log'), 'utf8').split(/\r?\n/);
+    const since = Date.now() - 24 * 3600 * 1000;
+    for (let i = 0; i < lines.length; i++) {
+      const matched = lines[i].match(/^\[([0-9T:\-]+)\]\s*已拉起 watchdog/);
+      if (!matched) continue;
+      const at = Date.parse(matched[1]);
+      if (Number.isFinite(at) && at >= since) snapshot.keepalive.relaunch24h += 1;
+    }
+  } catch (_) {}
+  try {
+    const names = fs.readdirSync(DATA_DIR).filter((name) => /^keepalive-incident-.+\.json$/.test(name)).sort();
+    snapshot.incidents.count = names.length;
+    if (names.length) snapshot.incidents.latest = names[names.length - 1];
+  } catch (_) {}
+  return snapshot;
+}
+// [health-chain:end]
 
 function startServer() {
   const server = http.createServer((req, res) => {
