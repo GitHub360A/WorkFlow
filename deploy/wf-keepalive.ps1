@@ -154,7 +154,7 @@ try {
     }
   }
   $obj = [ordered]@{ at = (Get-Date).ToString('o'); api17900 = $api; watchdog47932 = $wd; action = $action }
-  try { ($obj | ConvertTo-Json -Compress) | Set-Content -LiteralPath $State -Encoding utf8 } catch {}
+  try { [IO.File]::WriteAllText($State, ($obj | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false))) } catch {}
 } finally {
   $fs.Close(); $fs.Dispose()
 }
