@@ -1765,6 +1765,7 @@ function stashContentMatches(expected, current) {
  *   · 「确认开启」                  开启「允许完全访问」的授权确认，属提权，必须人来点；
  *   · teamMember 的「本次允许」       其他成员请求执行工具，不是本机自动化的目标。
  */
+// [no-disturb-labels:begin]
 var ND_ALLOW_ONCE_LABELS = /^(允许|允许一次|允许访问|允许，并加密保护|允许加密访问（推荐）|允许加密访问|Allow|Allow once|Allow access|Allow and encrypt|Allow encrypted access( \(Recommended\))?|Yes|同意|批准|确认允许)$/i;
 var ND_ALLOW_SESSION_LABELS = /始终允许|Always\s*allow/i;
 // 决策组按钮数量上限，也是「还在卡片内」的判据：超过即视为已上溯到会话/页面容器，停止。
@@ -1788,6 +1789,7 @@ function classifyNoDisturbApprovalCandidate(input) {
   var structuredHit = value.hasDeny === true && value.hasOnce === true && Number(value.buttonCount || 0) >= 2 && Number(value.buttonCount || 0) <= ND_MAX_DECISION_BUTTONS;
   return keywordHit || structuredHit ? kind : null;
 }
+// [no-disturb-labels:end]
 
 function isSessionMonitorInProgress(snapshot) {
   return !!(snapshot && (snapshot.busy || snapshot.blocked || snapshot.hydrating));
@@ -17154,6 +17156,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndAutoObserver = null; // 弹窗自动点允许的 MutationObserver
     var ndScanTimer = null;
     var ndScanRoots = [];
+    // 自检出口：把「观察者到底挂没挂上、上次扫描/同步是何时、失败原因」暴露给 CDP 取证。
+    // 面板上「授权没自动放行」时先看这里，不用再猜。
+    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0 };
+    try {
+      window.__wbsNdDebug = function () { return ndDebugState; };
+    } catch (_) {}
     var ndEnabledCount = 0;
     var ndBulkBusy = false;
     var ndSyncTimer = null; // 免打扰状态周期同步（确保外部/其它会话改动后观察者自动收敛）
@@ -17381,9 +17389,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (force !== true && (ndBulkBusy || (enhancePane && enhancePane.querySelector('.wbs-nd-confirm-mask')))) return Promise.resolve();
       return api('/api/no-disturb')
         .then(function (d) {
-          if (d && d.ok && d.switches) applyNoDisturbState(d.switches);
+          ndDebugState.lastSyncAt = new Date().toISOString();
+          if (d && d.ok && d.switches) {
+            ndDebugState.switches = d.switches;
+            applyNoDisturbState(d.switches);
+          } else {
+            ndDebugState.lastSyncError = 'bad-payload:' + JSON.stringify(d).slice(0, 120);
+          }
         })
-        .catch(function () {});
+        .catch(function (e) {
+          ndDebugState.lastSyncAt = new Date().toISOString();
+          ndDebugState.lastSyncError = String((e && e.message) || e).slice(0, 160);
+        });
     }
     function applyNoDisturbState(switches) {
       if (!switches || typeof switches !== 'object') return;
@@ -19803,6 +19820,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         for (var i = 0; i < records.length; i++) ndQueueScanRoot(records[i].target);
         scheduleNdScan();
       });
+      ndDebugState.observer = true;
+      ndDebugState.lastScanAt = new Date().toISOString();
       ndAutoObserver.observe(doc.body, {
         childList: true,
         subtree: true,
@@ -19814,6 +19833,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     function stopNoDisturbAutoApprove() {
       if (ndAutoObserver) { ndAutoObserver.disconnect(); ndAutoObserver = null; }
+      ndDebugState.observer = false;
       if (ndScanTimer) { clearTimeout(ndScanTimer); ndScanTimer = null; }
       ndScanRoots = [];
     }
@@ -19863,15 +19883,28 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ND_CREDIT_PATTERN = ND_CREDIT_HINTS;
     var ND_DENY_WORD = ND_DENY_HINTS;
     var ND_ONCE_LABEL = ND_ALLOW_ONCE_LABELS;
+    // WorkBuddy 5.13 起把决策卡从 <button> 改成 div._optionItem_ + span._optionText_：
+    // 按钮元素自身 textContent 为空，文案全在子 span 里。旧扫描只查 button，
+    // 这类卡从此一个都点不动（2026-12-21 之后审计归零就是证据）。
+    var ND_OPTION_SELECTOR = 'button,[class*="_optionItem_"],[role="option"],[role="button"]';
+    var ndSkipAuditSeen = Object.create(null);
     function ndNormalizeLabel(t) {
       return String(t || '').trim().replace(/^\d+\s*/g, '');
     }
-    // 容器是否构成「允许+拒绝」决策组：含 ≥2 个按钮，且其中一个是精确 once 允许选项
+    // 取选项文案：优先元素自身文本，空时回退到内部的 _optionText_ span。
+    function ndOptionLabel(el) {
+      if (!el) return '';
+      var own = ndNormalizeLabel(el.textContent || '');
+      if (own) return own;
+      var span = el.querySelector ? el.querySelector('[class*="_optionText_"]') : null;
+      return span ? ndNormalizeLabel(span.textContent || '') : '';
+    }
+    // 容器是否构成「允许+拒绝」决策组：含 2~12 个选项，且其中一个是精确 once 允许选项
     function ndIsDecisionGroup(box) {
-      var opts = box.querySelectorAll('button');
+      var opts = box.querySelectorAll(ND_OPTION_SELECTOR);
       if (!opts || opts.length < 2 || opts.length > ND_MAX_DECISION_BUTTONS) return false;
       for (var i = 0; i < opts.length; i++) {
-        if (ND_ONCE_LABEL.test(ndNormalizeLabel(opts[i].textContent || ''))) return true;
+        if (ND_ONCE_LABEL.test(ndOptionLabel(opts[i]))) return true;
       }
       return false;
     }
@@ -19901,7 +19934,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       for (var depth = 0; depth < 8 && box; depth++) {
         box = box.parentElement;
         if (!box) break;
-        var buttons = box.querySelectorAll('button');
+        var buttons = box.querySelectorAll(ND_OPTION_SELECTOR);
         count = buttons ? buttons.length : 0;
         // 逃出卡片就停：祖先容器（消息列表 / BODY）按钮数量必然远超卡片量级。
         // 必须停，否则：① 祖先文本前 700 字里出现「积分/费用/金额」等词，会把整个候选
@@ -19915,7 +19948,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         hasDeny = ND_DENY_WORD.test(current);
         var hasOnce = ndIsDecisionGroup(box);
         var kind = ndClassifyApprovalCandidate({
-          label: button.textContent || '',
+          label: ndOptionLabel(button),
           context: current,
           hasDeny: hasDeny,
           buttonCount: count,
@@ -19931,22 +19964,37 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function scanNoDisturbApproval() {
       var doc = (window && window.document) || document;
       if (!doc) return;
+      ndDebugState.lastScanAt = new Date().toISOString();
       var roots = (typeof ndScanRoots !== 'undefined' && ndScanRoots.length) ? ndScanRoots.splice(0, ndScanRoots.length) : [doc.body];
       var seen = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
       for (var r = 0; r < roots.length; r++) {
         var root = roots[r];
         if (!root || !root.querySelectorAll || (doc.documentElement && !doc.documentElement.contains(root))) continue;
-        var btns = root.querySelectorAll('button');
+        var btns = root.querySelectorAll(ND_OPTION_SELECTOR);
         for (var i = 0; i < btns.length; i++) {
           var b = btns[i];
           if (seen && seen.has(b)) continue;
           if (seen) seen.add(b);
           if (b.getAttribute('data-nd-auto')) continue;
-          var t = ndNormalizeLabel(b.textContent || '');
+          var t = ndOptionLabel(b);
           if (!t) continue;
           var approval = ndApprovalContext(b);
-          if (!approval.kind) continue;
+          if (!approval.kind) {
+            // 看起来像授权/允许、但我们没点：留下一条 skip 审计（同文案 10 分钟只记一次）。
+            // 拒绝类选项（暂不授权/拒绝/取消）不记，否则一张卡会记成「两个 skip」，反而误导。
+            if (/允许|授权|approve|Allow/i.test(t) && !/拒绝|暂不|取消|Deny|Cancel/i.test(t) && String(approval.context || '').length > 0) {
+              var skipKey = t.slice(0, 60) + '|' + String(b.className || '').slice(0, 40);
+              var nowTs = Date.now();
+              if (!ndSkipAuditSeen[skipKey] || nowTs - ndSkipAuditSeen[skipKey] > 600000) {
+                ndSkipAuditSeen[skipKey] = nowTs;
+                ndDebugState.skips += 1;
+                toNdAudit('skip', t);
+              }
+            }
+            continue;
+          }
           b.setAttribute('data-nd-auto', '1');
+          ndDebugState.clicks += 1;
           var sessionId = ndSessionIdForNode(b);
           // The viewer represents active Auto-Continue sessions only; do not
           // create a permanent tab for a one-off approval when that monitor is off.
@@ -19959,10 +20007,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
     }
     function toNdAudit(kind, matched) {
+      // skip = 看起来像授权但没点（决策题/扣费/外发等），必须单独记成 skip，
+      // 不能混进 auto-approve，否则事后没法区分「点了」和「判断为不点」。
+      var isSkip = kind === 'skip';
       api('/api/no-disturb-audit', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'approve', matched: kind + ':' + matched }), // eslint-disable-line no-unused-vars
+        body: JSON.stringify(isSkip
+          ? { action: 'skip', matched: matched }
+          : { action: 'approve', matched: kind + ':' + matched }), // eslint-disable-line no-unused-vars
       }).catch(function () {});
     }
 
