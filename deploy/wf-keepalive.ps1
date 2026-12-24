@@ -1,4 +1,4 @@
-﻿param([switch]$DryRun)
+﻿param([switch]$DryRun, [switch]$SnapshotOnly)
 # WorkFlow 守护链守护（外置看门狗）：定时检查 17900 / 47932，掉了就只把 WorkFlow 自己的 watchdog+daemon 拉回来。
 # 铁律：全程不碰 WorkBuddy（不启动、不重启、不杀），也不动 DBFlow/豆包。
 # 存在理由：2026-12-24 13:57 守护链在无退出日志的情况下整体消失，16 分钟无人拉起，面板弹条堆屏。
@@ -24,6 +24,53 @@ function PortOpen([int]$p) {
   } catch { return $false }
 }
 
+# 现场快照：守护链掉的时候，把「能证明谁动的手」的东西抓下来存证。
+# watchdog 被强杀时不会留任何日志，但 watchdog.heartbeat 会停在死亡那一刻；再叠加系统事件与进程快照。
+function Snapshot {
+  $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+  $out = Join-Path 'E:\workbuddy\WorkFlow\reports' ("keepalive-incident-" + $stamp + ".json")
+  $snap = [ordered]@{ at = (Get-Date).ToString('o') }
+  # 1) 心跳：最后存活时刻 + 当时的 daemon pid
+  $hb = Join-Path $DataDir 'watchdog.heartbeat'
+  if (Test-Path -LiteralPath $hb) {
+    try {
+      $hbRaw = Get-Content -LiteralPath $hb -Raw -ErrorAction Stop
+      $snap.heartbeat = ($hbRaw | ConvertFrom-Json)
+      $snap.heartbeatAgeS = [math]::Round(((Get-Date) - [datetime]$snap.heartbeat.at).TotalSeconds)
+    } catch { $snap.heartbeatRaw = $hbRaw }
+  } else { $snap.heartbeat = $null }
+  # 2) watchdog.log 最后 3 行（正常退出/信号会写这里）。手工按 UTF-8 取尾部，
+  #    避免 PS 5.1 的 Get-Content 默认按 ANSI 读中文日志、也避免 -Tail 带出 provider 属性。
+  $wl = Join-Path $DataDir 'watchdog.log'
+  if (Test-Path -LiteralPath $wl) {
+    try {
+      $lines = [IO.File]::ReadAllLines($wl, (New-Object Text.UTF8Encoding($false)))
+      $tailCount = [Math]::Min(3, $lines.Length)
+      $snap.watchdogLogTail = @($lines[($lines.Length - $tailCount)..($lines.Length - 1)])
+    } catch { $snap.watchdogLogTail = @() }
+  }
+  # 3) 当时的进程快照（只读，不杀）；StartTime 统一转成字符串，别把 /Date()/ 与 PS 属性写进去
+  $snap.processes = @(Get-Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ProcessName -match 'node|WorkBuddy|Doubao|dbflow' } |
+    ForEach-Object {
+      [ordered]@{ name = $_.ProcessName; pid = $_.Id; startedAt = $(try { $_.StartTime.ToString('s') } catch { '' }) }
+    })
+  # 4) 系统事件：最近 60 分钟的 Error/Warning（掉链最常见的元凶是电源/更新/驱动）
+  try {
+    $snap.systemEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddMinutes(-60); Level = 1, 2, 3 } -MaxEvents 20 -ErrorAction Stop |
+      ForEach-Object {
+        [ordered]@{ at = $_.TimeCreated.ToString('s'); id = $_.Id; level = $_.LevelDisplayName; provider = $_.ProviderName; message = ($_.Message -replace "`r`n", ' ').Substring(0, [Math]::Min(180, ($_.Message -replace "`r`n", ' ').Length)) }
+      })
+  } catch { $snap.systemEvents = @() }
+  # 5) 机器已运行多久（排除「刚开机/刚唤醒」）
+  $snap.osUptimeS = [int](((Get-Date) - (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).LastBootUpTime).TotalSeconds)
+  try {
+    ($snap | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $out -Encoding utf8
+    L ("现场已存证：" + $out)
+  } catch { L ("存证失败：" + $_.Exception.Message) }
+  return $out
+}
+
 # 单飞锁：同一时刻只跑一份
 try {
   $fs = [IO.File]::Open($Lock, 'OpenOrCreate', 'ReadWrite', 'None')
@@ -32,6 +79,13 @@ try {
   exit 0
 }
 try {
+  if ($SnapshotOnly) {
+    # 只做存证、不判断不拉起：用来验证存证逻辑本身（不影响运行中的守护链）
+    $out = Snapshot
+    Write-Host ("快照: " + $out)
+    $fs.Close(); $fs.Dispose()
+    exit 0
+  }
   $api = PortOpen 17900
   $wd = PortOpen 47932
   $action = 'none'
@@ -42,6 +96,8 @@ try {
     if ($DryRun) {
       $action = 'dry-run'
     } else {
+      # 先存证再拉起：现场信息一旦被新进程覆盖就查不出来了
+      try { Snapshot | Out-Null } catch { L ("存证异常：" + $_.Exception.Message) }
       if (-not $api) {
         if (Test-Path -LiteralPath (Join-Path $DataDir '.daemon.lock')) {
           Remove-Item -LiteralPath (Join-Path $DataDir '.daemon.lock') -Force -ErrorAction SilentlyContinue

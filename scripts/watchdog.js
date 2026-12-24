@@ -29,6 +29,10 @@ const PROFILE = getProfile(PROFILE_ID);
 const DATA_DIR = process.env.WFSWITCH_DATA_DIR || profileDataDir(PROFILE);
 const PID_FILE = path.join(DATA_DIR, 'watchdog.pid');
 const LOG_FILE = path.join(DATA_DIR, 'watchdog.log');
+// 心跳文件：每 30 秒改写一次。外部看门（wf-keepalive.ps1）与排障都以它为准——
+// 进程被强杀时不会留下任何日志，但心跳会“停”在某个时刻，这就是死亡时间。
+const HEARTBEAT_FILE = path.join(DATA_DIR, 'watchdog.heartbeat');
+const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const DAEMON_FILE = path.join(__dirname, 'daemon.js');
 const LOCK_PORT = ({'workbuddy-cn':47932,'workbuddy-ai':47933,'codebuddy-cn':47934,'codebuddy-intl':47935})[PROFILE.id];
 
@@ -58,6 +62,28 @@ function removePidFile() {
   try {
     if (Number(fs.readFileSync(PID_FILE, 'utf8').trim()) === process.pid) fs.unlinkSync(PID_FILE);
   } catch (_) {}
+}
+
+function writeHeartbeat() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(HEARTBEAT_FILE, JSON.stringify({
+      pid: process.pid,
+      at: new Date().toISOString(),
+      uptimeS: Math.round(process.uptime()),
+      daemonPid: child ? child.pid : null,
+      stopping,
+    }), 'utf8');
+  } catch (_) {}
+}
+
+function describeDeath(event) {
+  // 能走进这里说明是「正常退出 / 未捕获异常」，被外部强杀（taskkill /F）不会留痕，
+  // 那种情况只能靠 watchdog.heartbeat 的停摆时刻反推。
+  let reason = event;
+  if (process.exitCode !== undefined && process.exitCode !== null) reason += ' exitCode=' + process.exitCode;
+  log('watchdog 退出：' + reason + ' uptime=' + Math.round(process.uptime()) + 's');
+  writeHeartbeat();
 }
 
 function startDaemon() {
@@ -105,10 +131,27 @@ lockServer.once('error', (error) => {
 });
 lockServer.listen({ host: '127.0.0.1', port: LOCK_PORT, exclusive: true }, () => {
   writePidFile();
+  writeHeartbeat();
   log('watchdog 已获取回环单实例锁 port=' + LOCK_PORT + ' pid=' + process.pid);
   startDaemon();
 });
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-process.on('exit', removePidFile);
+process.on('SIGTERM', () => { describeDeath('SIGTERM'); shutdown(); });
+process.on('SIGINT', () => { describeDeath('SIGINT'); shutdown(); });
+process.on('SIGHUP', () => { describeDeath('SIGHUP'); shutdown(); });
+process.on('uncaughtException', (error) => {
+  log('watchdog 未捕获异常: ' + (error && error.stack ? error.stack : error));
+  describeDeath('uncaughtException');
+  process.exit(1);
+});
+process.on('unhandledRejection', (reason) => {
+  log('watchdog 未处理 Promise 拒绝: ' + (reason && reason.stack ? reason.stack : String(reason)));
+  describeDeath('unhandledRejection');
+  process.exit(1);
+});
+process.on('exit', (code) => {
+  log('watchdog 进程退出 code=' + code + ' uptime=' + Math.round(process.uptime()) + 's');
+  writeHeartbeat();
+  removePidFile();
+});
+setInterval(writeHeartbeat, HEARTBEAT_INTERVAL_MS).unref();

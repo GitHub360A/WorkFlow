@@ -1458,6 +1458,40 @@ function makeUpdateCandidate(source, rel, order) {
 
 // 构造同一安装包的候选下载线路：Gitee 镜像、GitHub 直连、GitHub 代理。
 // 只从发布信息派生 URL；所有线路最终都必须通过同一 SHA-256 校验。
+// 未鉴权的 api.github.com 会按 IP 限流（本机发版时曾把 60 次/小时打满 → 403）。
+// 兜底：公开页面 https://github.com/<repo>/releases/latest 会 302 到 /releases/tag/vX.Y.Z，
+// 只取版本号、不取资产 —— 便携版本来也禁用下载/安装，够用于「有新版本」提示。
+// [update-redirect-fallback:begin]
+function shouldFallbackToGithubRedirect(sourceId, httpStatus) {
+  return sourceId === 'github' && (httpStatus === 403 || httpStatus === 429);
+}
+
+function githubLatestTagViaRedirect() {
+  return new Promise((resolve, reject) => {
+    const req = require('https').get('https://github.com/' + UPDATE_REPO + '/releases/latest',
+      { headers: { 'User-Agent': 'WorkFlow/' + DAEMON_VERSION, Accept: 'text/html' } }, (res) => {
+        res.resume();
+        const location = String(res.headers.location || '');
+        const matched = location.match(/\/releases\/tag\/(v?[0-9][^/?#]*)/);
+        if (res.statusCode >= 300 && res.statusCode < 400 && matched) resolve(matched[1].replace(/^v/, ''));
+        else reject(new Error('重定向兜底失败 status=' + res.statusCode));
+      });
+    req.on('error', reject);
+    req.setTimeout(UPDATE_REQ_TIMEOUT, () => { req.destroy(new Error('超时')); });
+  });
+}
+
+function makeTagOnlyCandidate(source, tag, order) {
+  const latest = String(tag || '').replace(/^v/, '');
+  if (!latest) return null;
+  return {
+    source, order,
+    rel: { tag_name: 'v' + latest, html_url: `https://github.com/${UPDATE_REPO}/releases/tag/v${latest}`, body: '' },
+    latest, notes: '', asset: null, dmgUrl: null, dmgSize: 0, dmgSha256: null,
+  };
+}
+// [update-redirect-fallback:end]
+
 function buildUpdateMirrors(candidate, candidates) {
   if (!candidate) return [];
   const latest = String(candidate.latest || '');
@@ -1670,10 +1704,24 @@ function checkUpdate(force) {
   updateDebug('check-start', { force: !!force, current: DAEMON_VERSION, sources: order.map((s) => s.id) });
   const attempts = order.map((source, orderIndex) => httpsGet(source.api).then(({ status, body }) => {
     if (status !== 200) {
-      throw new Error('Releases API ' + status + (status === 404 ? '（仓库暂无 Release）' : ''));
+      const error = new Error('Releases API ' + status + (status === 404 ? '（仓库暂无 Release）' : ''));
+      error.httpStatus = status;
+      throw error;
     }
     return makeUpdateCandidate(source, JSON.parse(body), orderIndex);
   }).catch((err) => {
+    // GitHub 限流时不要整源判死：走 releases/latest 重定向兜底拿版本号
+    if (shouldFallbackToGithubRedirect(source.id, err.httpStatus)) {
+      return githubLatestTagViaRedirect().then((tag) => {
+        log(`[update] github API 限流(${err.httpStatus})，已用 releases/latest 重定向兜底：v${tag}`);
+        updateDebug('check-github-redirect-fallback', { apiStatus: err.httpStatus, tag });
+        return makeTagOnlyCandidate(source, tag, orderIndex);
+      }).catch((fallbackError) => {
+        log(`[update] ${source.id} 源检查失败: ${err.message}；重定向兜底也失败: ${fallbackError.message}`);
+        updateDebug('check-source-failed', { source: source.id, api: source.api, error: err.message, fallbackError: fallbackError.message });
+        return null;
+      });
+    }
     log(`[update] ${source.id} 源检查失败: ${err.message}`);
     updateDebug('check-source-failed', { source: source.id, api: source.api, error: err.message });
     return null;
