@@ -1,6 +1,6 @@
 {
   "product": "WorkFlow",
-  "version": "1.15.3",
+  "version": "1.15.4",
   "launcher": {
     "name": "WorkFlowLauncher",
     "version": "1.15.0",
@@ -8,7 +8,7 @@
   },
   "daemon": {
     "version": "1.15.2",
-    "buildId": "local-1.15.3-202612240912",
+    "buildId": "local-1.15.4-202612241432",
     "file": "scripts/daemon.js"
   },
   "runtime": {
@@ -18,7 +18,7 @@
     "ref": "main",
     "dir": "E:\\workbuddy\\WorkFlow\\build\\src\\expanded\\WorkDaddy-main"
   },
-  "builtAt": "2026-12-24T09:12:17",
+  "builtAt": "2026-12-24T14:32:33",
   "builtBy": "DESKTOP-IJAHMQT",
   "deviations": [
     "本项目为 WorkDaddy（AGPL-3.0）的本地改名衍生版：品牌、脚本名、环境变量前缀(WFSWITCH_)、API 头(x-workflow-token)、数据目录(WorkFlow) 均已更名；未对外分发，不代表官方。",
@@ -51,6 +51,7 @@
     "1.15.1（P2-2 修正）：轮换计划块的倒计时/进度条改为每秒按真实 nextAt 本地重算，面板重开也立即对齐，避免停在旧文案。",
     "1.15.1（P2-2 修正二）：轮换计划的时长格式化函数改名 formatRotationRemain，修掉与账号轮换提示同名函数撞车导致的「1 分钟后后切换」。",
     "1.15.1（P2-2 视觉收口）：轮换计划块的进度条与「运行中」徽章改用主题强调色（不再落到 WorkBuddy 紫色 --wbs-primary），卡片内边距 12、外边距 8 对齐 8pt 网格。",
-    "1.15.3（冷启动提速）：①daemon 按客户端 last-launch.json 计算 180 秒冷启动窗口，窗口内不写登录态备份、不做启动会话归属对齐、不跑首轮限流扫描，避免与客户端的 SQLite/文件初始化抢锁；②wf-local.cmd 在拉起 WorkBuddy 前调用 wf-clean-cache.ps1，把 session\\Cache 等可再生缓存改名留档（实测 2106.4 MB / 16488 文件），旧留档交后台清理。"
+    "1.15.3（冷启动提速）：①daemon 按客户端 last-launch.json 计算 180 秒冷启动窗口，窗口内不写登录态备份、不做启动会话归属对齐、不跑首轮限流扫描，避免与客户端的 SQLite/文件初始化抢锁；②wf-local.cmd 在拉起 WorkBuddy 前调用 wf-clean-cache.ps1，把 session\\Cache 等可再生缓存改名留档（实测 2106.4 MB / 16488 文件），旧留档交后台清理。",
+    "1.15.4：①弹条治理——连不上本地服务/超时等连接类报错统一换成人话，同一文案 8 秒内只弹一条，自动化页 2.5 秒后台轮询失败不再弹条（守护重启期间不再刷屏）；②启动耗时自动记账——每次客户端启动往 data 目录 startup-timing.csv 落一行（客户端启动时刻/守护启动/连上 CDP/注入确认/清缓存耗时），注入 300 秒没确认如实记 inject-unconfirmed；③登录凭据默认改认 ~/.workbuddy/auth，旧 CodeBuddyExtension 路径只在不存在时回退。"
   ]
 }

@@ -711,8 +711,8 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 //         正在使用的账号（含多设备），避免 WorkFlow 与官方客户端交替轮换 refresh
 //         token 互相顶成 revoked；切号前等待进行中的刷新落盘并备份实时登录态。
 // SemVer 2.0.0：PATCH 只放修复；兼容新增功能用 MINOR（1.3.0 起按此执行）。
-const DAEMON_VERSION = '1.15.3';
-const DAEMON_BUILD_ID = 'local-1.15.3-202612240912';
+const DAEMON_VERSION = '1.15.4';
+const DAEMON_BUILD_ID = 'local-1.15.4-202612241432';
 configureAutomationRuntime({version: DAEMON_VERSION, profileId: PROFILE.id, platform: process.platform});
 const automationDiscovery = createAutomationDiscovery({
   // Public source metadata is shared; compatibility and installed tasks stay profile-specific.
@@ -908,6 +908,121 @@ function runAfterColdStart(fn, label) {
   const timer = setTimeout(fn, deferMs + 1000);
   timer.unref && timer.unref();
 }
+
+// [startup-timing:begin]
+// 1.15.4 启动耗时自动记账（把 G-001「冷启动到底降到多少」从人工测变成每次自动落一行）。
+// 原则：只记录可观测的时间戳，不估算、不补数；注入 300 秒没确认就如实记 inject-unconfirmed。
+const STARTUP_TIMING_FILE = 'startup-timing.csv';
+const STARTUP_TIMING_HEADER = 'launchedLocal,launchedIso,daemonStartedIso,daemonAfterLaunchS,cacheCleanMs,cacheCleanMB,cdpConnectedS,injectConfirmedS,daemonVersion,result';
+const STARTUP_TIMING_CONFIRM_TIMEOUT_MS = 300 * 1000;
+// 只有“守护在客户端启动前后 20 分钟内起来”才算一次冷启动；守护重启（隔了几小时）不能当冷启动记，否则数字全错。
+const STARTUP_TIMING_MAX_LAG_MS = 20 * 60 * 1000;
+const startupTiming = { daemonStartedAt: Date.now(), cdpConnectedAt: 0, injectConfirmedAt: 0, wroteForLaunch: '' };
+
+/** 读客户端自己写的 last-launch.json（唯一可信的“客户端本次启动时刻”）。 */
+function readClientLaunchInfo() {
+  try {
+    if (!PROFILE || !PROFILE.dataRoot) return null;
+    const marker = path.join(PROFILE.dataRoot, 'last-launch.json');
+    if (!fs.existsSync(marker)) return null;
+    const raw = JSON.parse(fs.readFileSync(marker, 'utf8')) || {};
+    const launched = Date.parse(raw.timestamp || '');
+    if (!Number.isFinite(launched)) return null;
+    return { launched, version: String(raw.version || '') };
+  } catch (_) { return null; }
+}
+
+/** 读启动器清缓存留下的 wf-cache-clean.json；比客户端启动还旧的不算本次，返回 null。 */
+function readCacheCleanInfo(launched) {
+  try {
+    const file = path.join(process.env.TEMP || process.env.TMP || os.tmpdir(), 'wf-cache-clean.json');
+    if (!fs.existsSync(file)) return null;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) || {};
+    const at = Date.parse(raw.at || '');
+    if (!Number.isFinite(at)) return null;
+    if (Number.isFinite(launched) && at < launched) return null;
+    return { ms: Number(raw.ms) || 0, mb: Number(raw.mb) || 0 };
+  } catch (_) { return null; }
+}
+
+/** 纯函数：把一个启动周期的时间戳拼成 CSV 行（单测直接跑这里）。 */
+function buildStartupTimingRow(input) {
+  const launched = Number(input.launched);
+  const daemonStartedAt = Number(input.daemonStartedAt);
+  const cdpConnectedAt = Number(input.cdpConnectedAt) || 0;
+  const injectConfirmedAt = Number(input.injectConfirmedAt) || 0;
+  const clean = input.cacheClean || null;
+  const sec = (ms) => (Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 1000) : '');
+  const row = {
+    launchedLocal: Number.isFinite(launched) ? new Date(launched).toLocaleString('zh-CN', { hour12: false }) : '',
+    launchedIso: Number.isFinite(launched) ? new Date(launched).toISOString() : '',
+    daemonStartedIso: Number.isFinite(daemonStartedAt) ? new Date(daemonStartedAt).toISOString() : '',
+    daemonAfterLaunchS: Number.isFinite(launched) ? sec(daemonStartedAt - launched) : '',
+    cacheCleanMs: clean ? Math.round(clean.ms) : '',
+    cacheCleanMB: clean ? Math.round(clean.mb * 10) / 10 : '',
+    cdpConnectedS: Number.isFinite(launched) && cdpConnectedAt ? sec(cdpConnectedAt - launched) : '',
+    injectConfirmedS: Number.isFinite(launched) && injectConfirmedAt ? sec(injectConfirmedAt - launched) : '',
+    daemonVersion: String(input.daemonVersion || ''),
+    result: injectConfirmedAt ? 'injected' : 'inject-unconfirmed',
+  };
+  return STARTUP_TIMING_HEADER.split(',').map((key) => String(row[key] == null ? '' : row[key]).replace(/,/g, ';')).join(',');
+}
+
+/** 追加一行到 WorkFlow 数据目录/startup-timing.csv；同一个客户端启动只写一次。 */
+function writeStartupTiming(force) {
+  const launch = readClientLaunchInfo();
+  if (!launch) return '';
+  if (!force && startupTiming.wroteForLaunch === String(launch.launched)) return '';
+  // 非冷启动闸门：守护是后来重启起来的，不能记成这次冷启动的耗时。
+  if (!force && isOutsideColdStartWindow(launch.launched)) return '';
+  const file = path.join(DATA_DIR, STARTUP_TIMING_FILE);
+  try {
+    if (fs.existsSync(file)) {
+      const existing = fs.readFileSync(file, 'utf8');
+      if (existing.indexOf(',' + String(launch.launched) + ',') >= 0 || existing.indexOf(new Date(launch.launched).toISOString() + ',') >= 0) {
+        startupTiming.wroteForLaunch = String(launch.launched);
+        return '';
+      }
+    }
+    const line = buildStartupTimingRow({
+      launched: launch.launched,
+      daemonStartedAt: startupTiming.daemonStartedAt,
+      cdpConnectedAt: startupTiming.cdpConnectedAt,
+      injectConfirmedAt: startupTiming.injectConfirmedAt,
+      daemonVersion: typeof DAEMON_VERSION === 'string' ? DAEMON_VERSION : '',
+      cacheClean: readCacheCleanInfo(launch.launched),
+    });
+    if (!fs.existsSync(file) || fs.statSync(file).size === 0) fs.writeFileSync(file, STARTUP_TIMING_HEADER + '\n', 'utf8');
+    fs.appendFileSync(file, line + '\n', 'utf8');
+    startupTiming.wroteForLaunch = String(launch.launched);
+    log(`[timing] 启动耗时已记账（${line}）`);
+    return line;
+  } catch (e) {
+    log(`[timing] 记账失败：${e.message}`);
+    return '';
+  }
+}
+function isOutsideColdStartWindow(launched) {
+  const lag = startupTiming.daemonStartedAt - Number(launched);
+  if (!Number.isFinite(lag)) return true;
+  if (Math.abs(lag) > STARTUP_TIMING_MAX_LAG_MS) {
+    log(`[timing] 跳过记账：守护启动距客户端启动 ${Math.round(lag / 1000)}s，不在冷启动窗口内（重启不算冷启动）`);
+    return true;
+  }
+  return false;
+}
+function noteCdpConnectedForTiming() {
+  if (!startupTiming.cdpConnectedAt) startupTiming.cdpConnectedAt = Date.now();
+  const launch = readClientLaunchInfo();
+  if (!launch) return;
+  if (isOutsideColdStartWindow(launch.launched)) return;
+  const timer = setTimeout(function () {
+    if (startupTiming.injectConfirmedAt) return;
+    writeStartupTiming();
+  }, STARTUP_TIMING_CONFIRM_TIMEOUT_MS);
+  timer.unref && timer.unref();
+}
+// [startup-timing:end]
 
 // API token 是当前 profile 的本地能力凭证：只注入 WorkBuddy renderer，不写日志、不回传状态接口。
 // 用 wx + 重读避免两个 watchdog 进程启动竞态时各自生成一枚 token。
@@ -3534,6 +3649,7 @@ async function connectCdp() {
       // restarted renderer, unlike the navigation serial missed while offline.
       cdpPageSessionId = String(target.id || target.webSocketDebuggerUrl || 'unknown');
       log(`[cdp] 已连接 WorkBuddy (port=${cdp.port}, target=${cdp.targetUrl})`);
+      noteCdpConnectedForTiming();
       // 打开感兴趣的能力域
       cdpSend('Page.enable').catch(() => {});
       cdpSend('Network.enable').catch(() => {});
@@ -6721,6 +6837,8 @@ async function injectWidget(reason, executionContextId) {
         if (reason === 'manual') throw new Error('注入后未检测到 WorkFlow 组件（请检查 WorkBuddy 页面是否正常加载）');
       } else {
         log(`[cdp] 注入结果确认(${reason}): root=true widget=true url=${state.url}`);
+        startupTiming.injectConfirmedAt = startupTiming.injectConfirmedAt || Date.now();
+        writeStartupTiming();
         if (wallpaperRotation.status().mode === 'random') wallpaperRotation.restore().catch(() => {});
       }
       return { result: r, mounted: Boolean(state && state.root && state.widget), state };

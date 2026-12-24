@@ -3839,9 +3839,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }).catch(function (error) {
       if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = 0; }
       var msg = String((error && error.message) || '');
-      if (/abort|busy|渲染线程|超时/i.test(msg)) {
+      // 只有“渲染线程忙”才代表客户端正在生成回复。abort/超时/连不上守护属于连接问题，
+      // 统一交给 toast() 中文化合并，这里不再单独弹一条，避免一次失败弹两条。
+      if (/busy|渲染线程/i.test(msg)) {
         var now = Date.now();
-        if (!apiBusyNoticeAt || now - apiBusyNoticeAt > 10000) {
+        if (!apiBusyNoticeAt || now - apiBusyNoticeAt > 30000) {
           apiBusyNoticeAt = now;
           try { toast('客户端正在生成回复，面板稍后重试', true); } catch (_) {}
         }
@@ -5057,9 +5059,40 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var toastRuntime = window.__wbsToastRuntime;
     if (!toastRuntime) throw new Error('通知组件未加载');
     registerDisposer(function () { toastRuntime.destroy(); });
+    // 弹条治理（1.15.4）：①连接类技术报错一律换成人话，不再把 "Failed to fetch" 原样甩给用户；
+    // ②同一文案 8 秒内只弹一条——后台轮询（自动化页 2.5 秒一轮）失败时不会再把屏幕堆满。
+    var toastSeenAt = Object.create(null);
+    var TOAST_DEDUPE_MS = 8000;
+    function normalizeToastText(raw) {
+      var text = String(raw == null ? '' : raw).trim();
+      if (!text) return text;
+      if (/Failed to fetch|NetworkError|load failed|ECONNREFUSED|ECONNRESET|socket hang up/i.test(text)) {
+        return '连不上本地服务（守护进程没在运行或正在重启），稍后自动重试';
+      }
+      if (/aborted without reason|AbortError|The operation was aborted/i.test(text)) {
+        return '本地服务响应超时，稍后自动重试';
+      }
+      return text;
+    }
+    function toastDedupeHit(key, now) {
+      var last = toastSeenAt[key];
+      if (last && now - last < TOAST_DEDUPE_MS) return true;
+      toastSeenAt[key] = now;
+      var keys = Object.keys(toastSeenAt);
+      if (keys.length > 200) {
+        for (var ti = 0; ti < keys.length; ti++) {
+          if (now - toastSeenAt[keys[ti]] > TOAST_DEDUPE_MS) delete toastSeenAt[keys[ti]];
+        }
+      }
+      return false;
+    }
     function toast(msg, isErr, targetRoot, level) {
       if (!alive) return;
-      return toastRuntime.show({ message: wbsTranslateString(String(msg == null ? '' : msg), WBS_LANGUAGE), level: level || (isErr ? 'error' : 'info') });
+      var text = wbsTranslateString(normalizeToastText(msg), WBS_LANGUAGE);
+      var lv = level || (isErr ? 'error' : 'info');
+      var key = lv + '\u0001' + text;
+      if (toastDedupeHit(key, Date.now())) return null;
+      return toastRuntime.show({ message: text, level: lv });
     }
     function receiveToast(detail) {
       if (!alive) throw new Error('通知组件已关闭');
@@ -11530,8 +11563,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         applyI18n(list);
         syncBatchControls();
       }
-      function load() {
-        return api('/api/automations').then(function (result) { automationState.tasks = result.tasks || []; automationState.runs = result.runs || []; automationState.accountContextUnknown = result.accountContextUnknown === true; render(); }).catch(function (e) { toast(e.message || '加载自动化失败', true, root); });
+      function load(silent) {
+        var quiet = silent === true;
+        return api('/api/automations').then(function (result) { automationState.tasks = result.tasks || []; automationState.runs = result.runs || []; automationState.accountContextUnknown = result.accountContextUnknown === true; render(); }).catch(function (e) {
+          automationState.loadError = String((e && e.message) || '加载自动化失败');
+          // 2.5 秒一轮的后台轮询失败不弹条：守护重启期间屏幕上不该刷屏，改为页面内状态自行恢复。
+          if (!quiet) toast(e.message || '加载自动化失败', true, root);
+        });
       }
       function renderExamples() {
         var list = (panel || root).querySelector('#wbs-auto-examples');
@@ -12116,7 +12154,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       loadAgentInfo();
       loadAutomationDiscovery();
       automationPane.__wbsRefreshDiscovery = loadAutomationDiscovery;
-      automationState.pollTimer = setInterval(load, 2500);
+      automationState.pollTimer = setInterval(function () { load(true); }, 2500);
     }
 
     // ===== 会话 pane（构建：账号/时间筛选 + 按空间分组[默认2条/展开全部] + 刷新 + 批量操作[迁移/删除]）=====

@@ -439,7 +439,12 @@ function buildTargetFromBinary(options = {}) {
   const home = options.home || os.homedir();
   const localAppData = options.localAppData || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
   const dataRoot = path.join(home, `.${stem}`);
-  const authDir = path.join(localAppData, 'CodeBuddyExtension', 'Data', 'Public', 'auth');
+  // 5.13.x 起官方登录态在 <数据根>/auth（Windows 即 ~/.workbuddy/auth）；旧 CodeBuddyExtension
+  // 路径已废弃但企业版/老版本仍可能只有它，所以「新目录存在就用新目录，否则回退」。
+  const modernAuthDir = path.join(dataRoot, 'auth');
+  const legacyAuthDir = path.join(localAppData, 'CodeBuddyExtension', 'Data', 'Public', 'auth');
+  let authDir = legacyAuthDir;
+  try { if (fs.existsSync(modernAuthDir)) authDir = modernAuthDir; } catch (_) {}
   const authFile = findAuthFile(authDir, stem);
   let apiHost = '';
   if (authFile) {

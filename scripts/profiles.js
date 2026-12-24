@@ -28,6 +28,15 @@ const appSupport = plat.appSupport;
 const localSupport = plat.localSupport;
 const extensionAuth = plat.extensionAuth;
 
+// 5.13.x 起官方把登录态迁到 <数据根>/auth（Windows 上是 ~/.workbuddy/auth），
+// 旧的 CodeBuddyExtension/Data/Public/auth 客户端已不再写入。默认凭据优先认新路径，
+// 新路径不存在才回退旧路径（老版本/企业版兼容）。改了这里必须同时看 workbuddy-target.js。
+function preferModernAuth(dataRoot, fileName) {
+  const modern = path.join(dataRoot, 'auth', fileName);
+  try { if (fs.existsSync(modern)) return modern; } catch (_) {}
+  return path.join(extensionAuth, fileName);
+}
+
 // Linux 没有 .app 包，官方包把 Electron 主程序直接铺在安装目录（实测 5.5.4：
 // /opt/WorkBuddy/workbuddy）。海外版常见做法是复制应用副本到 XDG 数据目录。
 const LINUX_APP_KIND = {
@@ -72,7 +81,7 @@ const PROFILES = {
     id: 'workbuddy-cn', name: 'WorkBuddy', appName: 'WorkFlow', packageName: 'WorkFlow', region: 'cn', kind: 'workbuddy', mode: 'agents',
     appPath: appPath('WorkBuddy'),
     dataRoot: path.join(home, '.workbuddy'),
-    authFile: path.join(extensionAuth, 'workbuddy-desktop.info'),
+    authFile: preferModernAuth(path.join(home, '.workbuddy'), 'workbuddy-desktop.info'),
     sessionDb: path.join(home, '.workbuddy', 'workbuddy.db'),
     modelsFile: path.join(home, '.workbuddy', 'models.json'),
     // billing/积分/签到/无感登录 API host（与 auth.domain 一致；国际版为 www.workbuddy.ai）
@@ -85,7 +94,7 @@ const PROFILES = {
     // Windows 安装目录无空格：%LOCALAPPDATA%\Programs\WorkBuddyAI\WorkBuddyAI.exe（PR#8 实机确认）
     appPath: appPath('WorkBuddy AI', 'WorkBuddyAI.exe', 'WorkBuddyAI'),
     dataRoot: path.join(home, '.workbuddy-ai'),
-    authFile: path.join(extensionAuth, 'workbuddy-desktop-ai.info'),
+    authFile: preferModernAuth(path.join(home, '.workbuddy-ai'), 'workbuddy-desktop-ai.info'),
     sessionDb: path.join(home, '.workbuddy-ai', 'workbuddy.db'),
     // 模型配置文件：国际版用 ~/.workbuddy-ai/models.json，国内版用 ~/.workbuddy/models.json，
     // 两者独立（勿改共用）。“从 XX 导入”即把另一端文件中的模型合并进本端文件。
