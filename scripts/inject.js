@@ -15037,6 +15037,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             '<span style="color:var(--wb-text-secondary,#666)">心跳</span><b id="wbs-chain-heartbeat" style="font-weight:600">—</b>' +
             '<span style="color:var(--wb-text-secondary,#666)">近 24 小时自愈</span><b id="wbs-chain-relaunch" style="font-weight:600">—</b>' +
           '</div>' +
+          '<div id="wbs-chain-events" style="margin-top:10px;display:grid;gap:4px;font-size:12px;line-height:18px;color:var(--wb-text-secondary,#666)"></div>' +
           '<div style="display:flex;gap:8px;margin-top:12px">' +
             '<button type="button" class="wbs-modal-btn" id="wbs-chain-incident" style="min-height:44px">最近异常存证</button>' +
             '<button type="button" class="wbs-modal-btn" id="wbs-chain-refresh" style="min-height:44px">刷新</button>' +
@@ -15167,6 +15168,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var daemonEl = card.querySelector('#wbs-chain-daemon');
       var heartbeatEl = card.querySelector('#wbs-chain-heartbeat');
       var relaunchEl = card.querySelector('#wbs-chain-relaunch');
+      var eventsEl = card.querySelector('#wbs-chain-events');
       var incidentBtn = card.querySelector('#wbs-chain-incident');
       var refreshBtn = card.querySelector('#wbs-chain-refresh');
       var latestIncident = null;
@@ -15198,6 +15200,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           var relaunch = (data.keepalive && data.keepalive.relaunch24h) || 0;
           var incidents = (data.incidents && data.incidents.count) || 0;
           relaunchEl.textContent = relaunch + ' 次' + (incidents ? (' · 存证 ' + incidents + ' 份') : '');
+          if (eventsEl) {
+            var events = (data.keepalive && data.keepalive.events) || [];
+            eventsEl.textContent = '';
+            if (!events.length) {
+              eventsEl.textContent = '还没有看门记录';
+            }
+            for (var ei = 0; ei < events.length; ei++) {
+              var row = document.createElement('div');
+              var when = String(events[ei].at || '').replace('T', ' ').slice(11, 19) || '—';
+              row.textContent = when + '　' + events[ei].text;
+              row.style.color = events[ei].level === 'bad' ? '#b91c1c'
+                : (events[ei].level === 'warn' ? '#b45309' : 'var(--wb-text-secondary,#666)');
+              eventsEl.appendChild(row);
+            }
+          }
           latestIncident = (data.incidents && data.incidents.latest) || null;
           incidentBtn.disabled = !latestIncident;
         }).catch(function (error) {

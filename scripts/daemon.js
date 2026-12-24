@@ -17983,7 +17983,7 @@ function chainHealthSnapshot() {
     at: new Date().toISOString(),
     daemon: { pid: process.pid, version: DAEMON_VERSION, uptimeS: Math.round(process.uptime()), port: Number(process.env.WFSWITCH_PORT || 17900) },
     watchdog: { pid: null, alive: false, heartbeatAt: null, ageS: null, daemonPid: null },
-    keepalive: { stateFile: false, lastRunAt: null, lastAction: null, relaunch24h: 0 },
+    keepalive: { stateFile: false, lastRunAt: null, lastAction: null, relaunch24h: 0, events: [] },
     incidents: { count: 0, latest: null },
   };
   const healthDir = process.env.WFSWITCH_HEALTH_DIR || path.dirname(DATA_DIR);
@@ -18005,12 +18005,21 @@ function chainHealthSnapshot() {
   try {
     const lines = fs.readFileSync(path.join(healthDir, 'keepalive.log'), 'utf8').split(/\r?\n/);
     const since = Date.now() - 24 * 3600 * 1000;
+    const events = [];
     for (let i = 0; i < lines.length; i++) {
-      const matched = lines[i].match(/^\[([0-9T:\-]+)\]\s*已拉起 watchdog/);
+      const matched = lines[i].match(/^\[([0-9T:\-]+)\]\s*(.+)$/);
       if (!matched) continue;
       const at = Date.parse(matched[1]);
-      if (Number.isFinite(at) && at >= since) snapshot.keepalive.relaunch24h += 1;
+      const text = matched[2].slice(0, 80);
+      if (/^已拉起 watchdog/.test(text) && Number.isFinite(at) && at >= since) snapshot.keepalive.relaunch24h += 1;
+      let level = 'info';
+      if (/^健康/.test(text)) level = 'ok';
+      else if (/^异常/.test(text)) level = 'bad';
+      else if (/^已拉起/.test(text) || /^拉起后复查/.test(text)) level = 'warn';
+      events.push({ at: matched[1], text, level });
     }
+    // 面板只展示最近几条，倒序（最新在上），避免日志越长读越多
+    snapshot.keepalive.events = events.slice(-6).reverse();
   } catch (_) {}
   try {
     const names = fs.readdirSync(DATA_DIR).filter((name) => /^keepalive-incident-.+\.json$/.test(name)).sort();
