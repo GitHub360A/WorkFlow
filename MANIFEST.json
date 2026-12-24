@@ -1,6 +1,6 @@
 {
   "product": "WorkFlow",
-  "version": "1.15.2",
+  "version": "1.15.3",
   "launcher": {
     "name": "WorkFlowLauncher",
     "version": "1.15.0",
@@ -8,7 +8,7 @@
   },
   "daemon": {
     "version": "1.15.2",
-    "buildId": "local-1.15.2-202612222242",
+    "buildId": "local-1.15.3-202612240912",
     "file": "scripts/daemon.js"
   },
   "runtime": {
@@ -18,7 +18,7 @@
     "ref": "main",
     "dir": "E:\\workbuddy\\WorkFlow\\build\\src\\expanded\\WorkDaddy-main"
   },
-  "builtAt": "2026-12-22T19:14:12",
+  "builtAt": "2026-12-24T09:12:17",
   "builtBy": "DESKTOP-IJAHMQT",
   "deviations": [
     "本项目为 WorkDaddy（AGPL-3.0）的本地改名衍生版：品牌、脚本名、环境变量前缀(WFSWITCH_)、API 头(x-workflow-token)、数据目录(WorkFlow) 均已更名；未对外分发，不代表官方。",
@@ -50,6 +50,7 @@
     "1.15.1（P2-2 收口）：主题外观改 2 列卡片并显示真实双色小样（自定义主题读 themes 定义，官方浅色/深色读页面 CSSOM 调色板）；壁纸随机轮换新增轮换计划块（模式/间隔/倒计时/进度/张数）。",
     "1.15.1（P2-2 修正）：轮换计划块的倒计时/进度条改为每秒按真实 nextAt 本地重算，面板重开也立即对齐，避免停在旧文案。",
     "1.15.1（P2-2 修正二）：轮换计划的时长格式化函数改名 formatRotationRemain，修掉与账号轮换提示同名函数撞车导致的「1 分钟后后切换」。",
-    "1.15.1（P2-2 视觉收口）：轮换计划块的进度条与「运行中」徽章改用主题强调色（不再落到 WorkBuddy 紫色 --wbs-primary），卡片内边距 12、外边距 8 对齐 8pt 网格。"
+    "1.15.1（P2-2 视觉收口）：轮换计划块的进度条与「运行中」徽章改用主题强调色（不再落到 WorkBuddy 紫色 --wbs-primary），卡片内边距 12、外边距 8 对齐 8pt 网格。",
+    "1.15.3（冷启动提速）：①daemon 按客户端 last-launch.json 计算 180 秒冷启动窗口，窗口内不写登录态备份、不做启动会话归属对齐、不跑首轮限流扫描，避免与客户端的 SQLite/文件初始化抢锁；②wf-local.cmd 在拉起 WorkBuddy 前调用 wf-clean-cache.ps1，把 session\\Cache 等可再生缓存改名留档（实测 2106.4 MB / 16488 文件），旧留档交后台清理。"
   ]
 }

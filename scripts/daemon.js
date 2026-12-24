@@ -711,8 +711,8 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 //         正在使用的账号（含多设备），避免 WorkFlow 与官方客户端交替轮换 refresh
 //         token 互相顶成 revoked；切号前等待进行中的刷新落盘并备份实时登录态。
 // SemVer 2.0.0：PATCH 只放修复；兼容新增功能用 MINOR（1.3.0 起按此执行）。
-const DAEMON_VERSION = '1.15.2';
-const DAEMON_BUILD_ID = 'local-1.15.2-202612222242';
+const DAEMON_VERSION = '1.15.3';
+const DAEMON_BUILD_ID = 'local-1.15.3-202612240912';
 configureAutomationRuntime({version: DAEMON_VERSION, profileId: PROFILE.id, platform: process.platform});
 const automationDiscovery = createAutomationDiscovery({
   // Public source metadata is shared; compatibility and installed tasks stay profile-specific.
@@ -879,6 +879,35 @@ const { selectRotationCandidate } = require('./credit-rotation.js');
 const WATCH_INTERVAL = 3000; // 文件监听兜底
 const BACKUP_DEBOUNCE = 1500; // CDP 事件触发的备份防抖
 const CDP_RECONNECT_MS = 5000;
+
+// 1.15.3 冷启动错峰。WorkBuddy 5.13.x 冷启动时内置 app-server 要等 60 秒才 ready，
+// 超时三次就 give-up（2026-12-24 实测一次冷启动 07:55→08:05 共 10 分钟）。
+// 启动阶段客户端自己就往 ~/.workbuddy/workbuddy.db 初始化 SQLite，而我们每收到登录
+// 文件变动（fs.watch / 3 秒轮询 / CDP 事件）就立刻 backupCurrent，会和它抢同一批文件与
+// 锁。窗口内一律延后，窗口结束补一次，凭据不会丢。
+// 判据用客户端自己写的 last-launch.json（每次启动写一次 timestamp），不猜进程状态。
+const COLD_START_DEFER_MS = 180 * 1000;
+let coldStartDeferNoticeAt = 0;
+function clientColdStartRemainMs() {
+  try {
+    if (!PROFILE || !PROFILE.dataRoot) return 0;
+    const marker = path.join(PROFILE.dataRoot, 'last-launch.json');
+    if (!fs.existsSync(marker)) return 0;
+    const launched = Date.parse((JSON.parse(fs.readFileSync(marker, 'utf8')) || {}).timestamp || '');
+    if (!Number.isFinite(launched)) return 0;
+    const elapsed = Date.now() - launched;
+    if (elapsed < 0 || elapsed >= COLD_START_DEFER_MS) return 0;
+    return COLD_START_DEFER_MS - elapsed;
+  } catch (_) { return 0; }
+}
+/** 冷启动窗口内把 fn 推到窗口结束后执行（窗口外立即执行）。 */
+function runAfterColdStart(fn, label) {
+  const deferMs = clientColdStartRemainMs();
+  if (deferMs <= 0) { fn(); return; }
+  log(`[sync] 冷启动错峰：${label} 延后 ${Math.ceil(deferMs / 1000)}s`);
+  const timer = setTimeout(fn, deferMs + 1000);
+  timer.unref && timer.unref();
+}
 
 // API token 是当前 profile 的本地能力凭证：只注入 WorkBuddy renderer，不写日志、不回传状态接口。
 // 用 wx + 重读避免两个 watchdog 进程启动竞态时各自生成一枚 token。
@@ -3085,6 +3114,20 @@ async function switchAccountForProfile(uid, options = {}) {
 
 function scheduleBackup(reason) {
   if (backupTimer) clearTimeout(backupTimer);
+  // 1.15.3：客户端冷启动窗口内只排一次「窗口结束后」的备份，不做即时写入。
+  const deferMs = clientColdStartRemainMs();
+  if (deferMs > 0) {
+    const now = Date.now();
+    if (now - coldStartDeferNoticeAt > 30000) {
+      coldStartDeferNoticeAt = now;
+      log(`[sync] 客户端冷启动中，登录态备份延后 ${Math.ceil(deferMs / 1000)}s（${reason}）`);
+    }
+    backupTimer = setTimeout(() => {
+      backupTimer = null;
+      scheduleBackup(reason + ':after-cold-start');
+    }, deferMs + BACKUP_DEBOUNCE);
+    return;
+  }
   backupTimer = setTimeout(async () => {
     backupTimer = null;
     try {
@@ -17984,6 +18027,10 @@ startupKeyReady.then(() => {
   if (authOverrideNotice) log(authOverrideNotice);
   log(`备份目录: ${DATA_DIR}`);
   updateDebug('daemon-start', { authFile: currentAuthFile(), dataDir: DATA_DIR, appPath: IS_WIN ? WORKFLOW_DIR_WIN : macWorkFlowAppPath(), apiPort: UI_PORT_BASE });
+  // 1.15.3：把冷启动窗口写进日志，冷启动时一眼能看出「这次为什么不立刻备份」。
+  const coldRemainMs = clientColdStartRemainMs();
+  if (coldRemainMs > 0) log(`[sync] 客户端冷启动窗口内（剩余 ${Math.ceil(coldRemainMs / 1000)}s）：登录态备份、启动归属对齐、首轮限流扫描均延后`);
+  else log('[sync] 客户端冷启动窗口已过，备份/同步按常规节奏运行');
 });
 
 if (PROFILE.capabilities.builtinAutomations === false) {
@@ -18022,16 +18069,19 @@ startupKeyReady.then(() => {
   const account = currentAccount() || {};
   const uid = String(account.uid || '').trim();
   if (!uid) return;
-  migrateSharedPoolOwnership(uid, 'shared-pool-startup')
-    .then(async (result) => {
-      if (result && (result.sessions || result.spaces || result.events)) {
-        log(`[shared-pool] 启动时已把会话归属对齐到当前账号 ${uid.slice(0, 8)}`);
-      }
-      try { await healSharedPoolDuplicatesOnce('shared-pool-startup'); }
-      catch (error) { log('[shared-pool] 启动合并重复会话失败: ' + error.message); }
-      if (typeof refreshWorkBuddySessionList === 'function') refreshWorkBuddySessionList(uid, 'shared-pool-startup').catch(() => {});
-    })
-    .catch((error) => log('[shared-pool] 启动归属对齐失败: ' + error.message));
+  // 1.15.3：启动归属对齐要读写 workbuddy.db，同样排在客户端冷启动窗口之后。
+  runAfterColdStart(() => {
+    migrateSharedPoolOwnership(uid, 'shared-pool-startup')
+      .then(async (result) => {
+        if (result && (result.sessions || result.spaces || result.events)) {
+          log(`[shared-pool] 启动时已把会话归属对齐到当前账号 ${uid.slice(0, 8)}`);
+        }
+        try { await healSharedPoolDuplicatesOnce('shared-pool-startup'); }
+        catch (error) { log('[shared-pool] 启动合并重复会话失败: ' + error.message); }
+        if (typeof refreshWorkBuddySessionList === 'function') refreshWorkBuddySessionList(uid, 'shared-pool-startup').catch(() => {});
+      })
+      .catch((error) => log('[shared-pool] 启动归属对齐失败: ' + error.message));
+  }, '启动会话归属对齐');
 });
 // All automatic check-in entry points are owned by the visible automation task.
 const tickAutomationSchedules = createScheduleTicker(DATA_DIR);
@@ -18059,7 +18109,8 @@ if (PROFILE.kind === 'codebuddy' || PROFILE.kind === 'workbuddy') {
   const scanModelLimits = PROFILE.kind === 'codebuddy' ? scanCodeBuddyModelLimits : scanWorkBuddyModelLimits;
   const limitTimer = setInterval(() => { scanModelLimits().catch(() => {}); }, 60000);
   if (limitTimer.unref) limitTimer.unref();
-  const limitInitial = setTimeout(() => { scanModelLimits({ force: true }).catch(() => {}); }, 6000);
+  // 1.15.3：首轮扫描要读转录文件，冷启动窗口内先让位给客户端 app-server。
+  const limitInitial = setTimeout(() => { scanModelLimits({ force: true }).catch(() => {}); }, 6000 + clientColdStartRemainMs());
   if (limitInitial.unref) limitInitial.unref();
 }
 // 自动更新：启动时检查一次（延迟 8s 等网络就绪），之后每 6 小时一次
