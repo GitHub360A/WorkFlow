@@ -1,4 +1,4 @@
-param([switch]$DryRun, [switch]$SnapshotOnly)
+﻿param([switch]$DryRun, [switch]$SnapshotOnly)
 # WorkFlow 守护链守护（外置看门狗）：定时检查 17900 / 47932，掉了就只把 WorkFlow 自己的 watchdog+daemon 拉回来。
 # 铁律：全程不碰 WorkBuddy（不启动、不重启、不杀），也不动 DBFlow/豆包。
 # 存在理由：2026-12-24 13:57 守护链在无退出日志的情况下整体消失，16 分钟无人拉起，面板弹条堆屏。
