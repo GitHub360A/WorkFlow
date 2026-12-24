@@ -17390,6 +17390,10 @@ function handleApi(req, res) {
     return readBody(req).then((body) => json(res, 200, { ok: true, saved: appendCompatReport(body) }))
       .catch((e) => json(res, 400, { ok: false, error: e.message }));
   }
+  if (req.method === 'POST' && (p === '/api/compat-ack' || p === '/api/compat-ack/')) {
+    return readBody(req).then((body) => json(res, 200, compatAck(String((body && body.version) || ''))))
+      .catch((e) => json(res, 400, { ok: false, error: e.message }));
+  }
 
   // 当前账号 uid（轻量，不触发签到），供暂存等功能取用户标识
   if (req.method === 'GET' && (p === '/api/current' || p === '/api/current/')) {
@@ -18068,17 +18072,22 @@ function noteWorkBuddyVersion(url) {
       fs.writeFileSync(file, JSON.stringify(prev, null, 2));
       return prev;
     }
+    const changed = !!(prev && prev.version);
     const rec = {
       version,
       firstSeenAt: now,
       lastSeenAt: now,
-      previous: prev && prev.version ? prev.version : '',
-      changedAt: prev && prev.version ? now : '',
+      previous: changed ? prev.version : '',
+      changedAt: changed ? now : '',
+      // 升级待办：页面看到这个标记会弹一条「WorkBuddy 已升级，点此看自检」，用户点过或用 /api/compat-ack 清掉
+      noticePending: changed,
+      ackAt: '',
       history: ((prev && prev.history) || []).concat([{ at: now, from: prev && prev.version ? prev.version : '', to: version }]).slice(-10),
     };
     fs.writeFileSync(file, JSON.stringify(rec, null, 2));
-    if (prev && prev.version && prev.version !== version) {
+    if (changed) {
       log(`[compat] WorkBuddy 版本变化 ${prev.version} → ${version}（界面结构可能变，请跑一次兼容自检）`);
+      queueExternalNotify(`compat-version-${version}`, 'WorkBuddy 升级提醒', `${prev.version} → ${version}，已开始结构自检，红项会记在 compat-report.jsonl`);
     } else {
       log(`[compat] WorkBuddy 首次记录版本 ${version}`);
     }
@@ -18087,6 +18096,28 @@ function noteWorkBuddyVersion(url) {
     log(`[compat] 版本记账失败：${e.message}`);
     return null;
   }
+}
+function compatAck(version) {
+  const file = wbVersionFilePath();
+  try {
+    const wb = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (version && wb.version !== version) return { ok: true, skipped: true };
+    wb.noticePending = false;
+    wb.ackAt = new Date().toISOString();
+    fs.writeFileSync(file, JSON.stringify(wb, null, 2));
+    return { ok: true, version: wb.version };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+// 页面弹条文案（纯函数，可单测）：只在「版本变过且还没确认」时出条；自检有红项就红，否则绿
+function compatNoticePlan(wb, latest) {
+  if (!wb || !wb.noticePending || !wb.version || !wb.changedAt) return { show: false };
+  const bad = Number((latest && latest.wbVersion === wb.version && latest.bad) || 0);
+  const text = bad > 0
+    ? `WorkBuddy 升级到 ${wb.version}，自检有 ${bad} 项失效`
+    : `WorkBuddy 已升级到 ${wb.version}，结构自检通过`;
+  return { show: true, level: bad > 0 ? 'bad' : 'ok', bad, version: wb.version, text };
 }
 function workBuddyCompatSnapshot() {
   let wb = null;
@@ -18108,7 +18139,7 @@ function workBuddyCompatSnapshot() {
       } catch (_) {}
     }
   } catch (_) {}
-  return { ok: true, wb: wb || null, latest, reports24h, bad24h: bad24h.slice(-5) };
+  return { ok: true, wb: wb || null, latest, reports24h, bad24h: bad24h.slice(-5), notice: compatNoticePlan(wb, latest) };
 }
 function appendCompatReport(body) {
   const rec = {
@@ -18123,8 +18154,43 @@ function appendCompatReport(body) {
     })) : [],
   };
   try { fs.appendFileSync(path.join(DATA_DIR, 'compat-report.jsonl'), JSON.stringify(rec) + '\n'); } catch (_) {}
-  if (rec.bad) log(`[compat] 自检未通过 ${rec.bad} 项（WorkBuddy ${rec.wbVersion || '未知'}）：${rec.checks.filter((c) => !c.ok).map((c) => c.id).join(',')}`);
+  if (rec.bad) {
+    log(`[compat] 自检未通过 ${rec.bad} 项（WorkBuddy ${rec.wbVersion || '未知'}）：${rec.checks.filter((c) => !c.ok).map((c) => c.id).join(',')}`);
+    queueExternalNotify(`compat-bad-${rec.wbVersion}-${rec.bad}`, 'WorkBuddy 升级后有功能失效', `WorkBuddy ${rec.wbVersion}：${rec.bad} 项自检未通过（${rec.checks.filter((c) => !c.ok).map((c) => c.id).join('、')}）。打开 WorkFlow 面板「关于」页可看明细。`);
+  }
   return rec;
+}
+// 外部提醒（可选，默认不发）：数据目录放 notify.json = {"enabled":true,"dingtalkWebhook":"https://oapi.dingtalk.com/robot/send?access_token=..."}
+// 同一 key 24 小时内只发一次；任何异常只记日志，绝不因为提醒失败影响守护主链。
+function queueExternalNotify(key, title, text) {
+  try {
+    let cfg = null;
+    try { cfg = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'notify.json'), 'utf8')); } catch (_) { return; }
+    if (!cfg || !cfg.enabled || !cfg.dingtalkWebhook) return;
+    const sentFile = path.join(DATA_DIR, 'notify-sent.json');
+    let sent = {};
+    try { sent = JSON.parse(fs.readFileSync(sentFile, 'utf8')); } catch (_) { sent = {}; }
+    const last = sent[key] ? Date.parse(sent[key]) : 0;
+    if (last && Date.now() - last < 86400000) return;
+    setTimeout(() => {
+      try {
+        const u = new URL(cfg.dingtalkWebhook);
+        const payload = JSON.stringify({ msgtype: 'markdown', markdown: { title, text: `### ${title}\n\n${text}` } });
+        const mod = u.protocol === 'https:' ? require('https') : require('http');
+        const req = mod.request({ hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname + u.search, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }, timeout: 8000 }, (res) => {
+          res.resume();
+          log(`[compat] 外部提醒已发（${key}）http=${res.statusCode}`);
+          try { sent[key] = new Date().toISOString(); fs.writeFileSync(sentFile, JSON.stringify(sent, null, 2)); } catch (_) {}
+        });
+        req.on('error', (e) => log(`[compat] 外部提醒失败（${key}）：${e.message}`));
+        req.on('timeout', () => req.destroy());
+        req.write(payload);
+        req.end();
+      } catch (e) {
+        log(`[compat] 外部提醒异常（${key}）：${e.message}`);
+      }
+    }, 0);
+  } catch (_) {}
 }
 // [compat-wb:end]
 

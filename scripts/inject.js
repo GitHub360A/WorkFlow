@@ -5470,6 +5470,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       '<button class="wbs-tab" type="button" data-tab="pc"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg><span>电脑</span></button>',
       '<button class="wbs-tab" type="button" data-tab="about"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><span>关于</span></button>',
       '</div>',
+      '<div class="wbs-compat-banner" id="wbs-compat-banner" style="display:none;align-items:center;gap:8px;margin:2px 12px 8px;padding:6px 6px 6px 12px;border-radius:14px;border:1px solid color-mix(in srgb,var(--wb-text-secondary,#666) 30%,transparent);background:color-mix(in srgb,var(--wb-bg-secondary,#fff) 92%,transparent);backdrop-filter:blur(10px);font-size:12px;line-height:18px">' +
+        '<span id="wbs-compat-banner-text" style="flex:1;min-width:0"></span>' +
+        '<button type="button" id="wbs-compat-banner-go" style="min-height:44px;padding:0 12px;border-radius:10px;border:1px solid currentColor;background:transparent;font:inherit;cursor:pointer;white-space:nowrap">查看</button>' +
+        '<button type="button" id="wbs-compat-banner-x" aria-label="关闭升级提醒" title="关闭升级提醒" style="width:44px;height:44px;border:0;background:transparent;font:inherit;cursor:pointer;line-height:1">×</button>' +
+      '</div>',
       '<div class="wbs-ov" id="wbs-ov" hidden></div>',
       '<div class="wbs-body">',
       '<div class="wbs-pane active" data-pane="account"></div>',
@@ -11436,6 +11441,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         btn.addEventListener('click', function () { switchTab(btn.getAttribute('data-tab')); });
       })(tabBtns[ti]);
     }
+    try { wireCompatBanner(); } catch (_) {}
 
     function buildAutomationPane() {
       if (!automationPane) return;
@@ -15329,6 +15335,42 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         });
       }, 3000);
     } catch (_) {}
+
+    // 升级提醒条：只在「WorkBuddy 版本变过且用户还没确认」时出现，一次升级只提醒一次。
+    // 点「查看」跳到关于页兼容卡，点 × 或确认后写 /api/compat-ack，不再重复弹。
+    function wireCompatBanner() {
+      var banner = root.querySelector('#wbs-compat-banner');
+      if (!banner || banner.dataset.wired) return;
+      banner.dataset.wired = '1';
+      var textEl = banner.querySelector('#wbs-compat-banner-text');
+      var goBtn = banner.querySelector('#wbs-compat-banner-go');
+      var xBtn = banner.querySelector('#wbs-compat-banner-x');
+      var notice = null;
+      function ack() {
+        if (!notice || !notice.version) return;
+        api('/api/compat-ack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: notice.version }) }).catch(function () {});
+      }
+      function hide() { banner.style.display = 'none'; }
+      xBtn.addEventListener('click', function () { hide(); ack(); });
+      goBtn.addEventListener('click', function () {
+        hide(); ack();
+        switchTab('about');
+        setTimeout(function () {
+          var card = aboutPane && aboutPane.querySelector('#wbs-compat-card');
+          if (card && card.scrollIntoView) card.scrollIntoView({ block: 'center' });
+        }, 300);
+      });
+      api('/api/compat-wb').then(function (snap) {
+        var n = snap && snap.notice;
+        if (!n || !n.show) return;
+        notice = n;
+        var bad = n.level === 'bad';
+        textEl.textContent = n.text;
+        textEl.style.color = bad ? '#b91c1c' : 'var(--wb-text-primary,#1f1f1f)';
+        banner.style.borderColor = bad ? 'color-mix(in srgb, #b91c1c 45%, transparent)' : 'color-mix(in srgb, var(--wb-text-secondary,#666) 30%, transparent)';
+        banner.style.display = 'flex';
+      }).catch(function () {});
+    }
 
     function wireClientTempCleanup() {
       var card = aboutPane.querySelector('#wbs-client-temp-card');
