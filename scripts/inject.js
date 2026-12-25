@@ -15275,7 +15275,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       add('nd-options', '授权选项结构', opts > 0, opts + ' 个');
       return out;
     }
-    function wbsCompatRun() {
+    function wbsCompatRun(opts) {
+      var o = opts || {};
       var checks = wbsCompatChecks();
       var bad = checks.filter(function (c) { return !c.ok; }).length;
       WBS_COMPAT_RAN_AT = Date.now();
@@ -15285,6 +15286,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           at: new Date().toISOString(),
           wbVersion: (wb && wb.version) || '',
           wbChangedAt: (wb && wb.changedAt) || '',
+          // pageReady=false 表示首屏还没渲染完（骨架屏阶段），此时红项只是「待复检」，不能当失效报警
+          pageReady: o.pageReady === false ? false : true,
+          attempts: Math.max(1, Number(o.attempts) || 1),
           checks: checks,
           bad: bad,
         };
@@ -15306,11 +15310,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       function paint() {
         wbsCompatRun().then(function (p) {
           var bad = p.bad || 0;
-          var color = bad ? '#b91c1c' : 'var(--wb-text-primary,#1f1f1f)';
-          pill.textContent = bad ? (bad + ' 项失效') : '结构吻合';
+          var unresolved = p.pageReady === false;
+          var color = unresolved ? 'var(--wb-text-secondary,#666)' : (bad ? '#b91c1c' : 'var(--wb-text-primary,#1f1f1f)');
+          pill.textContent = unresolved ? '待复检' : (bad ? (bad + ' 项失效') : '结构吻合');
           pill.style.color = color;
           pill.style.borderColor = 'color-mix(in srgb, ' + color + ' 45%, transparent)';
-          sub.textContent = 'WorkBuddy ' + (p.wbVersion || '未知') + ' · 自检于 ' + new Date(p.at).toLocaleTimeString();
+          sub.textContent = 'WorkBuddy ' + (p.wbVersion || '未知') + ' · ' +
+            (unresolved ? ('页面未就绪，第 ' + (p.attempts || 1) + ' 次尝试') : ('自检于 ' + new Date(p.at).toLocaleTimeString()));
           listEl.textContent = '';
           for (var i = 0; i < p.checks.length; i++) {
             var c = p.checks[i];
@@ -15319,21 +15325,53 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             row.style.color = c.ok ? 'var(--wb-text-secondary,#666)' : '#b91c1c';
             listEl.appendChild(row);
           }
+          // 客户端启动是否就绪：注入成功不等于可用，这里单独补一行红字，指向客户端自己的判断
+          api('/api/client-startup').then(function (cs) {
+            if (!cs || cs.verdict !== 'not-ready') return;
+            var r = cs.reasons && cs.reasons[0];
+            var row = document.createElement('div');
+            row.textContent = '✗ 客户端启动未就绪：' + ((r && r.text) || '见日志') +
+              '（' + new Date(cs.since || cs.checkedAt || Date.now()).toLocaleTimeString() + '）';
+            row.style.color = '#b91c1c';
+            listEl.appendChild(row);
+          }).catch(function () {});
         }).catch(function (e) { sub.textContent = '自检失败：' + (e.message || e); });
       }
       runBtn.addEventListener('click', paint);
       paint();
     }
 
-    // 注入后自动跑一次（3 秒后，等首屏稳定），把结果写进历史，升级当天就能看出问题。
+    // 注入后不再固定 3 秒一刀切：先等输入框/发送按钮真的出现再判红（首屏骨架屏阶段查会话/输入框必然为 0，
+    // 1.15.13 就因此误报过 3 项）。最多等 90 秒；到点仍未就绪就带 pageReady=false 上报，由守护侧记「待复检」。
+    // 页面就绪判定：输入框和发送按钮两个核心控件都在，才算首屏渲染完（会话列表可能本来就是空账号）
+    function wbsPageReady() {
+      var composer = null, send = null;
+      try { composer = findComposer(); } catch (_) {}
+      try { send = findSendButton(); } catch (_) {}
+      return !!(composer && send);
+    }
+    function wbsCompatAutoCheck() {
+      var MAX_MS = 90000, STEP_MS = 2500, waited = 0, attempts = 0;
+      function tick() {
+        attempts += 1;
+        var ready = wbsPageReady();
+        if (ready || waited >= MAX_MS) {
+          return wbsCompatRun({ pageReady: ready, attempts: attempts }).then(function (p) {
+            if (p && p.bad) {
+              try {
+                console.warn('[wbs-compat] ' + (ready ? '结构自检未通过：' : '页面未就绪，暂缓判红：') + JSON.stringify(p.checks));
+              } catch (_) {}
+            }
+            return p;
+          });
+        }
+        waited += STEP_MS;
+        return new Promise(function (resolve) { setBuildTimeout(tick, STEP_MS); });
+      }
+      return tick();
+    }
     try {
-      setBuildTimeout(function () {
-        wbsCompatRun().then(function (p) {
-          if (p && p.bad) {
-            try { console.warn('[wbs-compat] 结构自检未通过：' + JSON.stringify(p.checks)); } catch (_) {}
-          }
-        });
-      }, 3000);
+      setBuildTimeout(function () { wbsCompatAutoCheck(); }, 1500);
     } catch (_) {}
 
     // 升级提醒条：只在「WorkBuddy 版本变过且用户还没确认」时出现，一次升级只提醒一次。
@@ -15347,7 +15385,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var xBtn = banner.querySelector('#wbs-compat-banner-x');
       var notice = null;
       function ack() {
-        if (!notice || !notice.version) return;
+        if (!notice) return;
+        if (notice.kind === 'client') {
+          api('/api/client-startup-ack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(function () {});
+          return;
+        }
+        if (!notice.version) return;
         api('/api/compat-ack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: notice.version }) }).catch(function () {});
       }
       function hide() { banner.style.display = 'none'; }
@@ -15360,16 +15403,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           if (card && card.scrollIntoView) card.scrollIntoView({ block: 'center' });
         }, 300);
       });
-      api('/api/compat-wb').then(function (snap) {
-        var n = snap && snap.notice;
-        if (!n || !n.show) return;
-        notice = n;
-        var bad = n.level === 'bad';
-        textEl.textContent = n.text;
-        textEl.style.color = bad ? '#b91c1c' : 'var(--wb-text-primary,#1f1f1f)';
-        banner.style.borderColor = bad ? 'color-mix(in srgb, #b91c1c 45%, transparent)' : 'color-mix(in srgb, var(--wb-text-secondary,#666) 30%, transparent)';
-        banner.style.display = 'flex';
-      }).catch(function () {});
+      function load() {
+        api('/api/compat-wb').then(function (snap) {
+          var n = snap && snap.notice;
+          if (!n || !n.show) return;
+          notice = n;
+          var bad = n.level === 'bad';
+          textEl.textContent = n.text;
+          textEl.style.color = bad ? '#b91c1c' : 'var(--wb-text-primary,#1f1f1f)';
+          banner.style.borderColor = bad ? 'color-mix(in srgb, #b91c1c 45%, transparent)' : 'color-mix(in srgb, var(--wb-text-secondary,#666) 30%, transparent)';
+          banner.style.display = 'flex';
+        }).catch(function () {});
+      }
+      load();
+      // 每 2 分钟再看一眼：客户端启动后可能过一会儿才被它自己判定「未就绪」，
+      // 只在面板常开时才刷新，不制造额外负担。
+      function poll() { load(); setBuildTimeout(poll, 120000); }
+      try { setBuildTimeout(poll, 120000); } catch (_) {}
     }
 
     function wireClientTempCleanup() {

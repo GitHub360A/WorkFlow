@@ -17381,7 +17381,11 @@ function handleApi(req, res) {
   // WorkBuddy 版本跟踪 + 页面兼容自检结果（应对客户端升级导致的结构性失效）
   if (req.method === 'GET' && (p === '/api/compat-wb' || p === '/api/compat-wb/')) {
     try {
-      return json(res, 200, workBuddyCompatSnapshot());
+      const snap = workBuddyCompatSnapshot();
+      let client = clientStartupSnapshot();
+      try { client = checkClientStartup(); } catch (_) {}
+      // 客户端启动未就绪优先级更高：这时版本自检再绿也没用，界面根本没起来
+      return json(res, 200, Object.assign({}, snap, { clientStartup: client, notice: clientNoticePlan(client) || snap.notice }));
     } catch (e) {
       return json(res, 200, { ok: false, error: e.message });
     }
@@ -17392,6 +17396,20 @@ function handleApi(req, res) {
   }
   if (req.method === 'POST' && (p === '/api/compat-ack' || p === '/api/compat-ack/')) {
     return readBody(req).then((body) => json(res, 200, compatAck(String((body && body.version) || ''))))
+      .catch((e) => json(res, 400, { ok: false, error: e.message }));
+  }
+
+  // 客户端启动是否就绪（读 WorkBuddy 自己的日志，注入成功不等于可用）
+  if (req.method === 'GET' && (p === '/api/client-startup' || p === '/api/client-startup/')) {
+    try {
+      const scan = checkClientStartup();
+      return json(res, 200, { ok: true, client: scan, notice: clientNoticePlan(scan) });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: e.message });
+    }
+  }
+  if (req.method === 'POST' && (p === '/api/client-startup-ack' || p === '/api/client-startup-ack/')) {
+    return readBody(req).then(() => json(res, 200, clientStartupAck()))
       .catch((e) => json(res, 400, { ok: false, error: e.message }));
   }
 
@@ -18110,14 +18128,19 @@ function compatAck(version) {
     return { ok: false, error: e.message };
   }
 }
-// 页面弹条文案（纯函数，可单测）：只在「版本变过且还没确认」时出条；自检有红项就红，否则绿
+// 页面弹条文案（纯函数，可单测）：只在「版本变过且还没确认」时出条；自检有红项就红，否则绿。
+// 红项前提是「页面已就绪」（pageReady!==false）；首屏骨架屏阶段的红项只算「待复检」，不弹红、不报警。
 function compatNoticePlan(wb, latest) {
   if (!wb || !wb.noticePending || !wb.version || !wb.changedAt) return { show: false };
-  const bad = Number((latest && latest.wbVersion === wb.version && latest.bad) || 0);
-  const text = bad > 0
-    ? `WorkBuddy 升级到 ${wb.version}，自检有 ${bad} 项失效`
-    : `WorkBuddy 已升级到 ${wb.version}，结构自检通过`;
-  return { show: true, level: bad > 0 ? 'bad' : 'ok', bad, version: wb.version, text };
+  const sameVer = !!(latest && latest.wbVersion === wb.version);
+  const pending = !!(sameVer && latest.pageReady === false && Number(latest.bad) > 0);
+  const bad = sameVer && !pending ? Number(latest.bad || 0) : 0;
+  const text = pending
+    ? `WorkBuddy 升级到 ${wb.version}，页面还在加载，自检稍后复跑`
+    : (bad > 0
+      ? `WorkBuddy 升级到 ${wb.version}，自检有 ${bad} 项失效`
+      : `WorkBuddy 已升级到 ${wb.version}，结构自检通过`);
+  return { show: true, level: pending ? 'pending' : (bad > 0 ? 'bad' : 'ok'), bad, pending, version: wb.version, text };
 }
 function workBuddyCompatSnapshot() {
   let wb = null;
@@ -18134,18 +18157,22 @@ function workBuddyCompatSnapshot() {
         latest = r;
         if (Date.now() - Date.parse(r.at || 0) < 86400000) {
           reports24h += 1;
-          if (r.bad) bad24h.push({ at: r.at, bad: r.bad, wbVersion: r.wbVersion || '' });
+          if (r.bad && r.pageReady !== false) bad24h.push({ at: r.at, bad: r.bad, wbVersion: r.wbVersion || '' });
         }
       } catch (_) {}
     }
   } catch (_) {}
-  return { ok: true, wb: wb || null, latest, reports24h, bad24h: bad24h.slice(-5), notice: compatNoticePlan(wb, latest) };
-}
+  const pending = !!(latest && latest.pageReady === false && Number(latest.bad) > 0);
+  return { ok: true, wb: wb || null, latest, pending, reports24h, bad24h: bad24h.slice(-5), notice: compatNoticePlan(wb, latest) };}
 function appendCompatReport(body) {
+  // pageReady=false：页面首屏还没渲染完（骨架屏阶段），红项只记「待复检」，不打红、不发外部提醒
+  const pageReady = (body && body.pageReady) === false ? false : true;
   const rec = {
     at: String((body && body.at) || new Date().toISOString()).slice(0, 40),
     wbVersion: String((body && body.wbVersion) || '').slice(0, 40),
     wbChangedAt: String((body && body.wbChangedAt) || '').slice(0, 40),
+    pageReady,
+    attempts: Math.max(1, Number((body && body.attempts) || 1)),
     bad: Number((body && body.bad) || 0),
     checks: Array.isArray(body && body.checks) ? body.checks.slice(0, 12).map((c) => ({
       id: String(c && c.id || '').slice(0, 40),
@@ -18154,9 +18181,12 @@ function appendCompatReport(body) {
     })) : [],
   };
   try { fs.appendFileSync(path.join(DATA_DIR, 'compat-report.jsonl'), JSON.stringify(rec) + '\n'); } catch (_) {}
-  if (rec.bad) {
-    log(`[compat] 自检未通过 ${rec.bad} 项（WorkBuddy ${rec.wbVersion || '未知'}）：${rec.checks.filter((c) => !c.ok).map((c) => c.id).join(',')}`);
-    queueExternalNotify(`compat-bad-${rec.wbVersion}-${rec.bad}`, 'WorkBuddy 升级后有功能失效', `WorkBuddy ${rec.wbVersion}：${rec.bad} 项自检未通过（${rec.checks.filter((c) => !c.ok).map((c) => c.id).join('、')}）。打开 WorkFlow 面板「关于」页可看明细。`);
+  const ids = rec.checks.filter((c) => !c.ok).map((c) => c.id).join(',');
+  if (rec.bad && !pageReady) {
+    log(`[compat] 页面未就绪，暂缓判红：${rec.bad} 项待复检（WorkBuddy ${rec.wbVersion || '未知'}，第 ${rec.attempts} 次）：${ids}`);
+  } else if (rec.bad) {
+    log(`[compat] 自检未通过 ${rec.bad} 项（WorkBuddy ${rec.wbVersion || '未知'}）：${ids}`);
+    queueExternalNotify(`compat-bad-${rec.wbVersion}-${rec.bad}`, 'WorkBuddy 升级后有功能失效', `WorkBuddy ${rec.wbVersion}：${rec.bad} 项自检未通过（${ids}）。打开 WorkFlow 面板「关于」页可看明细。`);
   }
   return rec;
 }
@@ -18193,6 +18223,118 @@ function queueExternalNotify(key, title, text) {
   } catch (_) {}
 }
 // [compat-wb:end]
+
+// [client-health:begin]
+// 「注入成功 ≠ 客户端可用」：WorkBuddy 自己会在启动 1-2 分钟后判定「界面长时间未就绪」并弹窗，
+// 但守护只认注入是否成功，会误判一切正常（2026-12-25 那次卡了 15 分钟，我们却报了 ok）。
+// 这里读客户端自己的日志找手印：启动管线重试耗尽、启动阶段超时、首屏列表超时、RendererLoadGuard。
+const CLIENT_HEALTH_MARKERS = [
+  { id: 'bootstrap-exhausted', re: /__bootstrap exhausted all retries/i, text: '启动管线重试耗尽（renderer:ready 未发出）' },
+  { id: 'runtime-step-timeout', re: /reason=step-timeout/i, text: '启动阶段超时' },
+  { id: 'first-screen-gate', re: /FirstScreenGate[\s\S]*未返回/i, text: '首屏列表超时未返回' },
+  { id: 'render-guard', re: /RendererLoadGuard[\s\S]*not ready|界面长时间未就绪/i, text: '客户端判定界面未就绪' },
+  { id: 'unavailable-exit', re: /\[UnavailableExit\] showing prompt/i, text: '已弹出「界面长时间未就绪」' },
+];
+const CLIENT_HEALTH_WINDOW_MS = 30 * 60 * 1000;
+function clientLogsDir() {
+  try { return PROFILE && PROFILE.dataRoot ? path.join(PROFILE.dataRoot, 'logs') : ''; } catch (_) { return ''; }
+}
+function clientStartupFilePath() {
+  return path.join(DATA_DIR, 'client-startup.json');
+}
+function readLogTail(file, maxBytes) {
+  try {
+    const st = fs.statSync(file);
+    const start = Math.max(0, st.size - maxBytes);
+    const fd = fs.openSync(file, 'r');
+    const size = st.size - start;
+    const buf = Buffer.alloc(size);
+    fs.readSync(fd, buf, 0, size, start);
+    fs.closeSync(fd);
+    return buf.toString('utf8');
+  } catch (_) { return ''; }
+}
+// 纯扫描：只取最近 30 分钟日志行，命中手印就记一条（同一 id 只留最早那条）
+function scanClientStartupLogs(nowMs, logsDir) {
+  const now = Number(nowMs) || Date.now();
+  const dir = logsDir || clientLogsDir();
+  const blank = { verdict: 'unknown', reasons: [], hits: 0 };
+  if (!dir || !fs.existsSync(dir)) return blank;
+  const byId = {};
+  let lines = 0;
+  for (const name of ['main.log', 'renderer.log']) {
+    const text = readLogTail(path.join(dir, name), 256 * 1024);
+    if (!text) continue;
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      lines += 1;
+      let ts = 0;
+      let body = line;
+      try {
+        const j = JSON.parse(line);
+        ts = Date.parse(j.timestamp || '') || 0;
+        body = Array.isArray(j.message) ? String(j.message[0] || '') : String(j.message || '');
+      } catch (_) {
+        const m = line.match(/"timestamp":"([^"]+)"/);
+        if (m) ts = Date.parse(m[1]) || 0;
+      }
+      if (!ts || now - ts > CLIENT_HEALTH_WINDOW_MS) continue;
+      for (const k of CLIENT_HEALTH_MARKERS) {
+        if (!k.re.test(body)) continue;
+        const prev = byId[k.id];
+        if (prev && prev.at <= ts) continue;
+        byId[k.id] = { id: k.id, text: k.text, at: new Date(ts).toISOString(), file: name, sample: body.replace(/\s+/g, ' ').slice(0, 160) };
+      }
+    }
+  }
+  if (!lines) return blank;
+  const reasons = Object.keys(byId).map((id) => byId[id]).sort((a, b) => a.at.localeCompare(b.at));
+  return { verdict: reasons.length ? 'not-ready' : 'ready', reasons, hits: reasons.length };
+}
+function checkClientStartup(nowMs) {
+  const prev = (() => { try { return JSON.parse(fs.readFileSync(clientStartupFilePath(), 'utf8')); } catch (_) { return null; } })();
+  const scan = scanClientStartupLogs(nowMs);
+  const rec = {
+    verdict: scan.verdict,
+    reasons: scan.reasons,
+    checkedAt: new Date().toISOString(),
+    since: scan.verdict === 'not-ready' ? ((prev && prev.verdict === 'not-ready' && prev.since) || new Date().toISOString()) : '',
+    ackedAt: (prev && prev.ackedAt) || '',
+  };
+  try { fs.writeFileSync(clientStartupFilePath(), JSON.stringify(rec, null, 2)); } catch (_) {}
+  const flipped = rec.verdict === 'not-ready' && (!prev || prev.verdict !== 'not-ready');
+  if (flipped) {
+    log(`[client] 客户端启动未就绪：${rec.reasons.map((r) => r.text).join(' / ')}（日志 ${rec.reasons[0] && rec.reasons[0].file}）`);
+    queueExternalNotify(`client-not-ready-${rec.since.slice(0, 10)}`, 'WorkBuddy 启动未就绪', `客户端启动后界面长时间未就绪：${rec.reasons.map((r) => r.text).join('、')}。日志样例：${(rec.reasons[0] && rec.reasons[0].sample) || ''}`);
+  }
+  return rec;
+}
+function clientStartupAck() {
+  try {
+    const rec = JSON.parse(fs.readFileSync(clientStartupFilePath(), 'utf8'));
+    rec.ackedAt = new Date().toISOString();
+    fs.writeFileSync(clientStartupFilePath(), JSON.stringify(rec, null, 2));
+    return { ok: true, ackedAt: rec.ackedAt };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+function clientStartupSnapshot() {
+  try { return JSON.parse(fs.readFileSync(clientStartupFilePath(), 'utf8')); } catch (_) { return { verdict: 'unknown', reasons: [], since: '', ackedAt: '' }; }
+}
+// 纯函数（可单测）：客户端未就绪才出条；用户确认过、或事件超过 6 小时就不出
+function clientNoticePlan(cs, nowMs) {
+  const now = Number(nowMs) || Date.now();
+  if (!cs || cs.verdict !== 'not-ready') return null;
+  const since = Date.parse(cs.since || cs.checkedAt || '') || 0;
+  if (!since || now - since > 6 * 3600 * 1000) return null;
+  const ack = Date.parse(cs.ackedAt || '') || 0;
+  if (ack && ack >= since) return null;
+  const first = (cs.reasons && cs.reasons[0] && cs.reasons[0].text) || '客户端启动异常';
+  return { show: true, kind: 'client', level: 'bad', bad: 0, version: '', since: new Date(since).toISOString(), text: `客户端启动未就绪：${first}` };
+}
+try { setInterval(() => { try { checkClientStartup(); } catch (_) {} }, 60000); } catch (_) {}
+// [client-health:end]
 
 function startServer() {
   const server = http.createServer((req, res) => {
