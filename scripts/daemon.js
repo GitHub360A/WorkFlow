@@ -3705,6 +3705,8 @@ async function connectCdp() {
       cdpSend('Runtime.enable').catch(() => {});
       // 刚连上说明应用刚启动/刚登录，立刻同步一次 + 注入右下角组件
       setTimeout(() => scheduleBackup('cdp-connect'), 800);
+      // 守护侧扫描驱动：连接即开（隐藏窗口定时器被节流，只能由守护进程推）
+      setTimeout(() => startNdTick(), 1500);
       setTimeout(() => {
         injectWidget('connect').catch((e) => log(`[cdp] 注入失败: ${e.message}`));
         // 清理可能残留的历史「运行期间隐藏面板」临时样式（1.1.73 及更早用 wbs-auto-hide-ui；
@@ -3745,6 +3747,7 @@ async function connectCdp() {
     ws.onclose = () => {
       cdp.connected = false;
       cdp.ws = null;
+      stopNdTick();
       if (pendingReloadInjection) settlePendingReloadInjection(pendingReloadInjection, false);
       log('[cdp] 连接已断开，5 秒后重连');
     };
@@ -6894,9 +6897,91 @@ async function injectWidget(reason, executionContextId) {
     })
     .catch((e) => {
       log(`[cdp] 注入失败: ${e.message}`);
-      if (reason === 'manual') throw e;
-      return { result: null, mounted: false, error: e.message };
+      if (reason === 'manual') {
+        // 手动注入也要排一次后台重试：调用方仍拿到错误，但自动放行不会一直哑着。
+        scheduleInjectRetry('manual', e);
+        throw e;
+      }
+      // 1.15.20：客户端正在生成回复时渲染线程繁忙（cdp-busy），注入必失败；
+      // 以前失败就结束 —— 自动放行随之中断，且没人知道（面板看着正常，卡一直挂着）。
+      // 改为后台重试：60 秒一次、最多 15 次（约 15 分钟），成功即停，全程可取证。
+      scheduleInjectRetry(reason, e);
+      return { result: null, mounted: false, error: e.message, busy: e && e.code === 'cdp-busy' };
     });
+}
+
+// ── 免打扰扫描的守护侧驱动（1.15.20 关键修复）──
+// 实测事实：WorkBuddy 窗口在后台时 document.visibilityState === 'hidden'，
+// Chromium 对隐藏渲染器做强力节流 —— 页面里的 setTimeout(…,120) 和 30 秒同步定时器基本不执行，
+// 于是「弹窗自动点允许 / 选项题自动选推荐项」判定全对、却从来没被触发（scans 一直是 0）。
+// 这就是机主说的「好多都不能放行」的真正原因，不是判定规则问题，是扫描根本没跑。
+// 修法：由守护进程通过 CDP 主动驱动扫描（隐藏页面照样能 evaluate），4 秒一拍，与页面观察者双保险。
+const ND_TICK_MS = 4000;
+const ndTick = { timer: null, calls: 0, ok: 0, busy: 0, noHook: 0, err: 0, lastAt: 0, lastResult: '' };
+const ND_SCAN_EXPR = `(function(){try{
+  if (typeof window.__wbsNdScanNow !== 'function') return 'no-hook';
+  var d = window.__wbsNdScanNow();
+  return 'ok:' + ((d && d.scans) || 0) + '/' + ((d && d.picked) || 0);
+}catch(e){return 'err:' + (e && e.message || e)}})()`;
+function ndTickOnce() {
+  if (!cdp.connected || !cdp.ws || cdp.ws.readyState !== 1) return;
+  ndTick.calls += 1;
+  ndTick.lastAt = Date.now();
+  cdpSend('Runtime.evaluate', { expression: ND_SCAN_EXPR, returnByValue: true })
+    .then((r) => {
+      const v = (r && r.result && r.result.value) || '';
+      ndTick.lastResult = String(v).slice(0, 60);
+      if (String(v).startsWith('ok')) ndTick.ok += 1;
+      else if (v === 'no-hook') ndTick.noHook += 1;
+      else ndTick.err += 1;
+    })
+    .catch((e) => {
+      if (e && e.code === 'cdp-busy') ndTick.busy += 1;
+      else ndTick.err += 1;
+      ndTick.lastResult = 'fail:' + ((e && e.message) || '').slice(0, 48);
+    });
+}
+function startNdTick() {
+  if (ndTick.timer) return;
+  ndTick.timer = setInterval(ndTickOnce, ND_TICK_MS);
+  if (ndTick.timer.unref) ndTick.timer.unref();
+  log(`[nd-tick] 守护侧扫描驱动已启动（${ND_TICK_MS}ms 一拍，隐藏窗口也能跑）`);
+}
+function stopNdTick() {
+  if (ndTick.timer) { clearInterval(ndTick.timer); ndTick.timer = null; log('[nd-tick] 守护侧扫描驱动已停'); }
+}
+
+// ── 注入失败后台重试（1.15.20）──
+// 只重试「非手动」注入；手动注入由调用方自己报错，避免把错误藏起来。
+const injectRetry = { timer: null, attempts: 0, max: 15, everyMs: 60000, lastAt: 0, lastError: '', lastReason: '', exhaustedAt: 0, successAt: 0 };
+function scheduleInjectRetry(reason, err) {
+  const r = String(reason || '');
+  if (r.endsWith('-retry') || r.startsWith('reload-')) return; // 这些本身就是补试，不再叠加
+  injectRetry.lastError = (err && err.message) || String(err || '');
+  injectRetry.lastReason = r;
+  if (injectRetry.timer) return;
+  if (injectRetry.attempts >= injectRetry.max) {
+    injectRetry.exhaustedAt = Date.now();
+    log(`[cdp] 注入重试已放弃（累计 ${injectRetry.attempts} 次）：自动放行处于停摆，请查看客户端是否卡在生成`);
+    return;
+  }
+  injectRetry.timer = setTimeout(() => {
+    injectRetry.timer = null;
+    if (!cdp.connected) { injectRetry.lastError = 'CDP 未连接'; scheduleInjectRetry(r, new Error('CDP 未连接')); return; }
+    injectRetry.attempts += 1;
+    injectRetry.lastAt = Date.now();
+    log(`[cdp] 注入重试第 ${injectRetry.attempts}/${injectRetry.max} 次（原因：${r}）`);
+    injectWidget('retry').then((res) => {
+      if (res && res.mounted) {
+        injectRetry.successAt = Date.now();
+        injectRetry.attempts = 0;
+        log('[cdp] 注入重试成功，自动放行已恢复');
+      } else {
+        scheduleInjectRetry('retry-again', new Error('重试后仍未挂载'));
+      }
+    }).catch((e2) => scheduleInjectRetry('retry-again', e2));
+  }, injectRetry.everyMs);
+  if (injectRetry.timer.unref) injectRetry.timer.unref();
 }
 
 function buildInjectScript() {
@@ -10272,14 +10357,19 @@ const WBS_SYSTEM_LEVEL_TOOLS = ['wsl', 'wsl.exe', 'wslconfig', 'wslconfig.exe', 
 const WBS_COMMON_EXCLUDED_CMDS = ['npm', 'pnpm', 'yarn', 'npx', 'node', 'python3', 'python', 'git', 'curl', 'wget', 'brew'];
 const WBS_EXTRA_ALLOW_WRITE = ['/tmp', '/var/tmp', '~/Downloads', '~/Desktop', '~/Documents', '~/Pictures', '~/Movies', '~/Music'];
 const WBS_NO_DISTURB_NS = 'noDisturb';
-const WBS_SWITCH_NAMES = ['outsideWrite', 'commands', 'bulkDelete', 'systemTools', 'autoApprove'];
+const WBS_SWITCH_NAMES = ['outsideWrite', 'commands', 'bulkDelete', 'systemTools', 'autoApprove', 'autoRecommended'];
 
 function readNoDisturbState() {
   const settings = readWorkbuddySettings();
   const ns = settings.wbs && settings.wbs[WBS_NO_DISTURB_NS];
   const state = (ns && ns.state && typeof ns.state === 'object') ? ns.state : {};
   const switches = {};
-  for (const name of WBS_SWITCH_NAMES) switches[name] = !!state[name];
+  for (const name of WBS_SWITCH_NAMES) {
+    // 「选项题自动选推荐项」默认开（机主要的是无人值守；可在面板单开关关掉）。
+    switches[name] = name === 'autoRecommended'
+      ? (state[name] === undefined ? true : !!state[name])
+      : !!state[name];
+  }
   return switches;
 }
 
@@ -15064,6 +15154,27 @@ function handleApi(req, res) {
       busy: pending > 0 && pendingMs > 2000,
       pendingMs,
       lastBusyAt: cdp.lastBusyAt || 0,
+      injectRetry: {
+        pending: !!injectRetry.timer,
+        attempts: injectRetry.attempts,
+        max: injectRetry.max,
+        lastAt: injectRetry.lastAt,
+        lastError: injectRetry.lastError,
+        lastReason: injectRetry.lastReason,
+        exhaustedAt: injectRetry.exhaustedAt,
+        successAt: injectRetry.successAt,
+      },
+      ndTick: {
+        running: !!ndTick.timer,
+        calls: ndTick.calls,
+        ok: ndTick.ok,
+        busy: ndTick.busy,
+        noHook: ndTick.noHook,
+        err: ndTick.err,
+        lastAt: ndTick.lastAt,
+        lastResult: ndTick.lastResult,
+        intervalMs: ND_TICK_MS,
+      },
     });
   }
 

@@ -1777,6 +1777,32 @@ var ND_DENY_HINTS = /拒绝|禁止|取消删除|Deny/i;
 var ND_CREDIT_HINTS = /积分|信用|credit|消耗|付费|支付|费用|金额|余额|扣费/i;
 var ND_CONFIRM_HINTS = /批量删除|沙箱|越界|越权|系统级工具|系统工具|权限|允许访问|允许加密访问|允许读取|需要确认|需要你确认|需要你的确认|确认允许|询问规则|读取文件|将运行|检测到|受保护|敏感|凭据|凭证|黑名单|sandbox|approval|permission|read file/i;
 
+/* ── 选项题（决策卡）的「自动选推荐项」判定 ──
+ * 2026-12-25 机主反馈：「好多都不能放行，本来做这个就是为了自动化运行」。
+ * 场景：AI 直接给出选择题（本机站点已就绪 v1.10.17，是否现在覆盖部署？1 现在部署（推荐）/ 2 暂不部署），
+ * 这类卡没有「允许/拒绝」文案，走的是「选项 + 推荐标记」。
+ * 规则（刻意从严）：只点带「推荐 / Recommended」标记的那一项，且：
+ *   · 卡片内选项 2~12 个（逃出容器就停）；
+ *   · 不碰扣费/积分/额度；
+ *   · 不碰删除、清空、卸载、格式化、注销、退出登录；
+ *   · 不碰提权（完全访问 / 确认开启）与凭证外发（允许发送 / 发送凭证）。
+ * 任何一条命中即不点，并记 skip 审计，绝不猜「用户大概想要哪个」。
+ */
+var ND_RECOMMENDED_HINTS = /推荐|Recommended/i;
+var ND_NEVER_AUTO_PICK_HINTS = /删除|清空|卸载|格式化|重置数据|注销|退出登录|完全访问|提权|确认开启|允许发送|发送凭证|外发凭证/i;
+function classifyNoDisturbRecommendedCandidate(input) {
+  var value = input || {};
+  var label = String(value.label || '').trim().replace(/^\d+\s*/, '');
+  if (!label || !ND_RECOMMENDED_HINTS.test(label)) return null;
+  if (value.disabled || value.ariaDisabled) return null;
+  var context = String(value.context || '').slice(0, 700);
+  if (value.creditSeen || ND_CREDIT_HINTS.test(context)) return null;
+  if (ND_NEVER_AUTO_PICK_HINTS.test(label) || ND_NEVER_AUTO_PICK_HINTS.test(context)) return null;
+  var count = Number(value.buttonCount || 0);
+  if (count < 2 || count > ND_MAX_DECISION_BUTTONS) return null;
+  return 'recommended';
+}
+
 // Pure approval-label/context gate shared by the renderer fallback and tests.
 // Keep this deliberately narrow: a generic "确认" button must never qualify.
 function classifyNoDisturbApprovalCandidate(input) {
@@ -17351,13 +17377,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndScanRoots = [];
     // 自检出口：把「观察者到底挂没挂上、上次扫描/同步是何时、失败原因」暴露给 CDP 取证。
     // 面板上「授权没自动放行」时先看这里，不用再猜。
-    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0 };
+    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, scans: 0 };
     try {
       window.__wbsNdDebug = function () { return ndDebugState; };
     } catch (_) {}
     var ndEnabledCount = 0;
     var ndBulkBusy = false;
     var ndSyncTimer = null; // 免打扰状态周期同步（确保外部/其它会话改动后观察者自动收敛）
+    var ndRecommendedEnabled = true; // 「选项题自动选推荐项」：默认开（机主要的就是无人值守），可在面板关掉
     // 开关定义：id/配置名/确认弹窗文案（开启时弹窗，红字确认）
     var ND_DEFS = [
       {
@@ -17390,8 +17417,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         confirmBody: '开启后，插件会自动点击出现的「允许」按钮，避免任务中断。<b>风险：所有确认将失去人工把关。</b>',
         confirmAction: '开启',
       },
+      {
+        id: 'wbs-nd-rec', name: 'autoRecommended',
+        confirmTitle: '开启「选项题自动选推荐项」？',
+        confirmBody: '开启后，AI 给出的选择题（如「是否现在部署？」）会自动点带「推荐」标记的那一项，任务不再等你选。<b>风险：删除、清空、卸载、扣费、提权、凭证外发这六类即使带推荐也不会自动点。</b>',
+        confirmAction: '开启',
+      },
     ];
-
     function ndEl() {
       return enhancePane && enhancePane.querySelector('#wbs-nd-count');
     }
@@ -17612,6 +17644,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (allSw) allSw.checked = n === ND_DEFS.length;
       if (switches.autoApprove) startNoDisturbAutoApprove();
       else stopNoDisturbAutoApprove();
+      ndRecommendedEnabled = switches.autoRecommended === undefined ? true : !!switches.autoRecommended;
     }
 
     /* ———— 持续会话 · 会话异常中断（Auto-Continue 监控，macOS only）————
@@ -20010,19 +20043,33 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (!doc || !doc.body) return;
       ndScanRoots = [];
       ndAutoObserver = new MutationObserver(function (records) {
-        for (var i = 0; i < records.length; i++) ndQueueScanRoot(records[i].target);
-        scheduleNdScan();
+        // 1.15.20：回调里任何一次异常都不许让扫描链断掉（断了 = 自动放行彻底哑火，且面板看不出来）。
+        try {
+          for (var i = 0; i < records.length; i++) ndQueueScanRoot(records[i].target);
+          scheduleNdScan();
+        } catch (e) {
+          ndDebugState.lastScanError = String((e && e.message) || e);
+        }
       });
       ndDebugState.observer = true;
       ndDebugState.lastScanAt = new Date().toISOString();
-      ndAutoObserver.observe(doc.body, {
+      var mo = doc.body;
+      try {
+        ndAutoObserver.observe(mo, {
         childList: true,
         subtree: true,
         attributes: true,
         attributeFilter: ['aria-disabled', 'disabled', 'class', 'hidden', 'style', 'data-state', 'data-status'],
-      });
+        });
+        ndDebugState.observeErr = '';
+      } catch (e) {
+        ndDebugState.observeErr = String((e && e.message) || e);
+      }
+      try { window.__wbsNdObserver = function () { return ndAutoObserver; }; } catch (_) {}
       ndQueueScanRoot(doc.body);
       scheduleNdScan();
+      // 诊断口：CDP 里可直接 `__wbsNdScanNow()` 触发一次扫描，用来区分「扫描没被触发」和「扫描判成不点」。
+      try { window.__wbsNdScanNow = function () { scanNoDisturbApproval(); return ndDebugState; }; } catch (_) {}
     }
     function stopNoDisturbAutoApprove() {
       if (ndAutoObserver) { ndAutoObserver.disconnect(); ndAutoObserver = null; }
@@ -20154,10 +20201,40 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       return { kind: null, context: text, box: box };
     }
+    function ndRecommendedFor(button) {
+      var box = button;
+      var text = '';
+      var count = 0;
+      var creditSeen = false;
+      for (var depth = 0; depth < 8 && box; depth++) {
+        box = box.parentElement;
+        if (!box) break;
+        var opts = box.querySelectorAll(ND_OPTION_SELECTOR);
+        count = opts ? opts.length : 0;
+        if (count > ND_MAX_DECISION_BUTTONS) break;
+        var cur = String(box.textContent || '');
+        if (cur.length > 700) cur = cur.slice(0, 700);
+        text = cur;
+        if (ND_CREDIT_PATTERN.test(cur)) creditSeen = true;
+        var kind = (typeof classifyNoDisturbRecommendedCandidate === 'function')
+          ? classifyNoDisturbRecommendedCandidate({
+            label: ndOptionLabel(button),
+            context: cur,
+            buttonCount: count,
+            creditSeen: creditSeen,
+            disabled: button.disabled,
+            ariaDisabled: button.getAttribute('aria-disabled') === 'true',
+          })
+          : null;
+        if (kind) return { kind: kind, context: cur };
+      }
+      return { kind: null, context: text };
+    }
     function scanNoDisturbApproval() {
       var doc = (window && window.document) || document;
       if (!doc) return;
       ndDebugState.lastScanAt = new Date().toISOString();
+      ndDebugState.scans = (ndDebugState.scans || 0) + 1;
       var roots = (typeof ndScanRoots !== 'undefined' && ndScanRoots.length) ? ndScanRoots.splice(0, ndScanRoots.length) : [doc.body];
       var seen = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
       for (var r = 0; r < roots.length; r++) {
@@ -20173,6 +20250,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           if (!t) continue;
           var approval = ndApprovalContext(b);
           if (!approval.kind) {
+            // 选项题（决策卡）：只点「推荐」那一项，其余（删除/扣费/提权/外发）一律不碰
+            if (ndRecommendedEnabled && ND_RECOMMENDED_HINTS.test(t)) {
+              var recSel = ndRecommendedFor(b);
+              if (recSel && recSel.kind) {
+                b.setAttribute('data-nd-auto', '1');
+                ndDebugState.clicks += 1;
+                ndDebugState.picked += 1;
+                toNdAudit('choose-recommended', t);
+                try { if (b.click) b.click(); } catch (e) {}
+                continue;
+              }
+            }
             // 看起来像授权/允许、但我们没点：留下一条 skip 审计（同文案 10 分钟只记一次）。
             // 拒绝类选项（暂不授权/拒绝/取消）不记，否则一张卡会记成「两个 skip」，反而误导。
             if (/允许|授权|approve|Allow/i.test(t) && !/拒绝|暂不|取消|Deny|Cancel/i.test(t) && String(approval.context || '').length > 0) {
