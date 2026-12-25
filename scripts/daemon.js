@@ -6917,7 +6917,7 @@ async function injectWidget(reason, executionContextId) {
 // 这就是机主说的「好多都不能放行」的真正原因，不是判定规则问题，是扫描根本没跑。
 // 修法：由守护进程通过 CDP 主动驱动扫描（隐藏页面照样能 evaluate），4 秒一拍，与页面观察者双保险。
 const ND_TICK_MS = 4000;
-const ndTick = { timer: null, calls: 0, ok: 0, busy: 0, noHook: 0, err: 0, lastAt: 0, lastResult: '' };
+const ndTick = { timer: null, calls: 0, ok: 0, busy: 0, noHook: 0, err: 0, lastAt: 0, lastResult: '', noHookStreak: 0, reinject: 0 };
 const ND_SCAN_EXPR = `(function(){try{
   if (typeof window.__wbsNdScanNow !== 'function') return 'no-hook';
   var d = window.__wbsNdScanNow();
@@ -6931,9 +6931,21 @@ function ndTickOnce() {
     .then((r) => {
       const v = (r && r.result && r.result.value) || '';
       ndTick.lastResult = String(v).slice(0, 60);
-      if (String(v).startsWith('ok')) ndTick.ok += 1;
-      else if (v === 'no-hook') ndTick.noHook += 1;
-      else ndTick.err += 1;
+      if (String(v).startsWith('ok')) {
+        ndTick.ok += 1;
+        ndTick.noHookStreak = 0;
+      } else if (v === 'no-hook') {
+        ndTick.noHook += 1;
+        ndTick.noHookStreak += 1;
+        // 页面刷新/重载后页面里的扫描入口会消失：连丢两拍就自动重注入一次，
+        // 否则自动放行会静默停摆（旧版只靠 /api/inject 手动或下次 connect，实际不会自愈）。
+        if (ndTick.noHookStreak >= 2) {
+          ndTick.noHookStreak = 0;
+          ndTick.reinject += 1;
+          log(`[nd-tick] 页面无扫描入口（第 ${ndTick.reinject} 次自愈），自动重注入组件`);
+          injectWidget('nd-no-hook').catch((e) => log(`[nd-tick] 自愈注入失败: ${e.message}`));
+        }
+      } else ndTick.err += 1;
     })
     .catch((e) => {
       if (e && e.code === 'cdp-busy') ndTick.busy += 1;
@@ -6950,6 +6962,26 @@ function startNdTick() {
 function stopNdTick() {
   if (ndTick.timer) { clearInterval(ndTick.timer); ndTick.timer = null; log('[nd-tick] 守护侧扫描驱动已停'); }
 }
+
+// ── 事件循环滞后（1.15.21 可观测）──
+// 09:27 出现一次「17900 在监听但 /api/status 3 秒不回」的单发告警，事后复测 19–44ms 正常。
+// 单发不可复现的卡顿，靠猜没有意义，先把证据量起来：每秒拍一次定时器漂移，
+// 超过 1000ms 记日志，并把 last/max/samples 暴露到 /api/status 的 loopLag。
+const loopLag = { last: 0, max: 0, maxAt: 0, samples: 0, over1s: 0 };
+let loopLagPrev = Date.now();
+const loopLagTimer = setInterval(() => {
+  const now = Date.now();
+  const drift = now - loopLagPrev - 1000;
+  loopLagPrev = now;
+  loopLag.samples += 1;
+  loopLag.last = drift > 0 ? drift : 0;
+  if (drift > loopLag.max) { loopLag.max = drift; loopLag.maxAt = now; }
+  if (drift > 1000) {
+    loopLag.over1s += 1;
+    log(`[loop-lag] 事件循环卡顿 ${drift}ms（第 ${loopLag.over1s} 次）`);
+  }
+}, 1000);
+if (loopLagTimer.unref) loopLagTimer.unref();
 
 // ── 注入失败后台重试（1.15.20）──
 // 只重试「非手动」注入；手动注入由调用方自己报错，避免把错误藏起来。
@@ -14949,6 +14981,13 @@ function handleApi(req, res) {
         startedAt: batchState.startedAt,
         last: batchState.last,
       },
+      loopLag: {
+        lastMs: loopLag.last,
+        maxMs: loopLag.max,
+        maxAt: loopLag.maxAt,
+        samples: loopLag.samples,
+        over1s: loopLag.over1s,
+      },
     };
     if (authenticated) {
       status.cdp.targetUrl = cdp.targetUrl;
@@ -15174,6 +15213,14 @@ function handleApi(req, res) {
         lastAt: ndTick.lastAt,
         lastResult: ndTick.lastResult,
         intervalMs: ND_TICK_MS,
+        reinject: ndTick.reinject,
+      },
+      loopLag: {
+        lastMs: loopLag.last,
+        maxMs: loopLag.max,
+        maxAt: loopLag.maxAt,
+        samples: loopLag.samples,
+        over1s: loopLag.over1s,
       },
     });
   }

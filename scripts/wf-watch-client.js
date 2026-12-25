@@ -203,7 +203,14 @@ async function sampleRuntime(wb, api, via, now) {
     if (mon.apiMiss >= 3) alertOnce('api-down', `17900 连续 ${mon.apiMiss} 次采样不在（60 秒一次）`);
   } else {
     mon.apiMiss = 0;
-    if (!st.ok) alertOnce('api-unresponsive', '17900 在监听但 /api/status 3 秒内没返回（daemon 可能卡住）');
+    if (!st.ok) {
+      // 1.15.21：单发超时不告警（09:27 出过一次 3 秒超时，事后复测 19–44ms 正常，属于偶发）。
+      // 连续两拍（≥2 分钟）都不回才算真卡住，避免假告警淹掉真事件。
+      mon.slowStreak = (mon.slowStreak || 0) + 1;
+      if (mon.slowStreak >= 2) alertOnce('api-unresponsive', `17900 在监听但 /api/status 连续 ${mon.slowStreak} 拍（${mon.slowStreak} 分钟）不回（daemon 可能卡住）`);
+    } else {
+      mon.slowStreak = 0;
+    }
   }
   if (daemonPid && mon.lastDaemonPid && daemonPid !== mon.lastDaemonPid) {
     mon.flaps += 1;
