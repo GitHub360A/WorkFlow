@@ -7040,8 +7040,10 @@ const loopLagTimer = setInterval(() => {
     const logBuf = (typeof LOG_BUFFER !== 'undefined' && LOG_BUFFER) ? LOG_BUFFER.length : -1;
 // 1.15.30：区分「进程被挂起」（cpu 几乎没走）与「自己忙」（cpu 接近卡顿时长）。
     // 前者是系统/杀软/休眠级问题，代码侧只能缓解；后者才轮到自己优化。
-    if (cpuMs <= 200) loopLag.suspended += 1; else loopLag.busy += 1;
-    log(`[loop-lag] 事件循环卡顿 ${drift}ms（第 ${loopLag.over1s} 次） cpu=${cpuMs}ms ${cpuMs <= 200 ? '疑似被挂起' : '自身忙'} heap=${heapMb}MB logBuf=${logBuf} ndTick=${tick} recent=[${recentActivity(now, 6)}]`);
+    // 判据按比例：卡 3 秒却只烧了 200ms CPU，本质是进程被挂起/抢占，不是自己算爆了。
+    const busyish = cpuMs >= Math.max(200, drift * 0.3);
+    if (busyish) loopLag.busy += 1; else loopLag.suspended += 1;
+    log(`[loop-lag] 事件循环卡顿 ${drift}ms（第 ${loopLag.over1s} 次） cpu=${cpuMs}ms ${busyish ? '自身忙' : '疑似被挂起'} heap=${heapMb}MB logBuf=${logBuf} ndTick=${tick} recent=[${recentActivity(now, 6)}]`);
   }
 }, 1000);
 if (loopLagTimer.unref) loopLagTimer.unref();
