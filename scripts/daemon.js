@@ -2816,6 +2816,9 @@ function clampLogText(text) {
   const value = String(text);
   return value.length > LOG_LINE_MAX ? value.slice(0, LOG_LINE_MAX) + '…[truncated]' : value;
 }
+const LOG_FLUSH_MS = 400;              // 日志批量落盘间隔
+const LOG_BUFFER = [];                 // 待落盘日志行
+let logFlushTimer = null;              // 批量落盘定时器
 function rotateLogsIfNeeded() {
   if (++logWriteCount % 100 !== 0) return;
   const file = logFile(DATA_DIR);
@@ -2833,14 +2836,31 @@ function rotateLogsIfNeeded() {
 
 function log(...args) {
   const line = `[${new Date().toISOString()}] [client=${PROFILE.name}] [profile=${PROFILE.id}] ${clampLogText(args.join(' '))}\n`;
-  // launchd/nohup 已把 stdout 重定向到同一个文件；只写一次，避免每条日志重复。
+  // 批量异步落盘（1.15.28）：原来每条日志都 appendFileSync + 每 100 条 statSync，
+  // 在带实时扫描的 Windows 上会偶发 1~3 秒阻塞（实测 loop-lag 2928ms），把事件循环卡住，
+  // 连带 ndTick 与 /api/status 一起停摆。改为攒 400ms 或攒满 200 条时用异步 appendFile 落盘。
   try {
-    rotateLogsIfNeeded();
-    fs.appendFileSync(logFile(DATA_DIR), line);
+    LOG_BUFFER.push(line);
+    if (LOG_BUFFER.length >= 200) { flushLogBuffer(); return; }
+    if (!logFlushTimer) logFlushTimer = setTimeout(flushLogBuffer, LOG_FLUSH_MS);
   } catch (_) {
     /* 忽略日志错误 */
   }
 }
+function flushLogBuffer(sync) {
+  if (logFlushTimer) { clearTimeout(logFlushTimer); logFlushTimer = null; }
+  if (!LOG_BUFFER.length) return;
+  const chunk = LOG_BUFFER.join('');
+  LOG_BUFFER.length = 0;
+  try {
+    rotateLogsIfNeeded();
+    if (sync) fs.appendFileSync(logFile(DATA_DIR), chunk);
+    else fs.appendFile(logFile(DATA_DIR), chunk, () => {});
+  } catch (_) {
+    /* 忽略日志错误 */
+  }
+}
+process.on('exit', () => { try { flushLogBuffer(true); } catch (_) {} });
 
 function isLockPermissionError(error) {
   return !!error && ['EACCES', 'EPERM', 'EROFS'].includes(error.code);
