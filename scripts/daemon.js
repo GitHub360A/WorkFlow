@@ -6918,16 +6918,28 @@ async function injectWidget(reason, executionContextId) {
 // 修法：由守护进程通过 CDP 主动驱动扫描（隐藏页面照样能 evaluate），4 秒一拍，与页面观察者双保险。
 const ND_TICK_MS = 4000;
 const ndTick = { timer: null, calls: 0, ok: 0, busy: 0, noHook: 0, err: 0, lastAt: 0, lastResult: '', noHookStreak: 0, reinject: 0 };
-const ND_SCAN_EXPR = `(function(){try{
+const ND_SCAN_EXPR_BASE = `(function(){try{
   if (typeof window.__wbsNdScanNow !== 'function') return 'no-hook';
-  var d = window.__wbsNdScanNow();
+  var d = window.__wbsNdScanNow(%%SWITCHES%%);
   return 'ok:' + ((d && d.scans) || 0) + '/' + ((d && d.picked) || 0);
 }catch(e){return 'err:' + (e && e.message || e)}})()`;
+// 把守护侧权威开关状态带进页面再扫描（页面 30 秒同步定时器在后台会被节流，开关改了页面收不到）
+function buildNdScanExpr() {
+  let rec = true;
+  try {
+    const sw = readNoDisturbState();
+    rec = sw.autoRecommended === undefined ? true : !!sw.autoRecommended;
+  } catch (_) {
+    rec = true; // 读不到就以默认开为准，宁可自动也绝不乱点危险项（危险项另有硬拦截）
+  }
+  return ND_SCAN_EXPR_BASE.replace('%%SWITCHES%%', `{autoRecommended:${rec ? 'true' : 'false'}}`);
+}
+const ND_SCAN_EXPR = ND_SCAN_EXPR_BASE.replace('%%SWITCHES%%', '{}');
 function ndTickOnce() {
   if (!cdp.connected || !cdp.ws || cdp.ws.readyState !== 1) return;
   ndTick.calls += 1;
   ndTick.lastAt = Date.now();
-  cdpSend('Runtime.evaluate', { expression: ND_SCAN_EXPR, returnByValue: true })
+  cdpSend('Runtime.evaluate', { expression: buildNdScanExpr(), returnByValue: true })
     .then((r) => {
       const v = (r && r.result && r.result.value) || '';
       ndTick.lastResult = String(v).slice(0, 60);

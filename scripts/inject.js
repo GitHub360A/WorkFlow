@@ -20068,8 +20068,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       try { window.__wbsNdObserver = function () { return ndAutoObserver; }; } catch (_) {}
       ndQueueScanRoot(doc.body);
       scheduleNdScan();
-      // 诊断口：CDP 里可直接 `__wbsNdScanNow()` 触发一次扫描，用来区分「扫描没被触发」和「扫描判成不点」。
-      try { window.__wbsNdScanNow = function () { scanNoDisturbApproval(); return ndDebugState; }; } catch (_) {}
+      // 诊断口 + 外部驱动入口：守护侧每次推扫描时可带上开关状态。
+      // 为什么必须带：窗口在后台时页面里的 30 秒同步定时器同样被节流，
+      // 开关改了页面根本收不到（实测：关了「选项题自动选推荐项」仍然会点），所以以守护侧为准。
+      try {
+        window.__wbsNdScanNow = function (override) {
+          try {
+            if (override && typeof override === 'object' && 'autoRecommended' in override) {
+              ndRecommendedEnabled = !!override.autoRecommended;
+              if (!ndDebugState.switches) ndDebugState.switches = {};
+              ndDebugState.switches.autoRecommended = !!override.autoRecommended;
+            }
+          } catch (_) {}
+          scanNoDisturbApproval();
+          return ndDebugState;
+        };
+      } catch (_) {}
     }
     function stopNoDisturbAutoApprove() {
       if (ndAutoObserver) { ndAutoObserver.disconnect(); ndAutoObserver = null; }
