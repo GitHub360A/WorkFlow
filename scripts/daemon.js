@@ -14682,7 +14682,8 @@ function handleApi(req, res) {
   // 机主原话「好多都不能放行」，需要一个能直接看的口径：最近 7 天点了多少、按类型分布，
   // 以及被判定为「认不出」的按钮文案 TOP 榜 —— 下一版照着补白名单，不再靠猜。
   if (req.method === 'GET' && p === '/api/no-disturb-coverage') {
-    return json(res, 200, { ok: true, ...readNoDisturbCoverage(7) });
+    const days = Number(url.searchParams.get('days') || 7);
+    return json(res, 200, { ok: true, ...readNoDisturbCoverage(days) });
   }
 
   // 免打扰模块：POST /api/no-disturb-set { name, enabled }

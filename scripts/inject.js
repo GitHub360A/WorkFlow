@@ -17382,7 +17382,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndScanRoots = [];
     // 自检出口：把「观察者到底挂没挂上、上次扫描/同步是何时、失败原因」暴露给 CDP 取证。
     // 面板上「授权没自动放行」时先看这里，不用再猜。
-    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, scans: 0, unrecognized: 0, lastScanMs: 0, maxScanMs: 0, fullScans: 0, queuedScans: 0, idleSkips: 0 };
+    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, scans: 0, unrecognized: 0, unrecognizedLast: '', lastScanMs: 0, maxScanMs: 0, fullScans: 0, queuedScans: 0, idleSkips: 0 };
     try {
       window.__wbsNdDebug = function () { return ndDebugState; };
     } catch (_) {}
@@ -20345,13 +20345,34 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             }
             if (ownCount && ownText && (ndDebugState.unrecognized || 0) < 200) {
               var looksLikeAsk = /[?？]|是否|要不要|请选择|需要确认|需要你确认|命中询问规则/.test(ownText);
-              if (looksLikeAsk) {
-                var uKey = 'u|' + t.slice(0, 60);
+              // 一张卡只记一行（1.15.27）：以前按「每个选项各记一行」，结果「拒绝」「暂不部署」这种
+              // 纯否定项也挤进榜单，反倒盖住真正要看的卡片文案。改成把整组选项拼进同一条记录，
+              // 并对「整组都是拒绝/取消」的卡直接不记。
+              var groupLabels = [];
+              if (ownBox && ownBox.querySelectorAll) {
+                var gbtns = ownBox.querySelectorAll(ND_OPTION_SELECTOR);
+                for (var gi = 0; gi < gbtns.length && groupLabels.length < 8; gi++) {
+                  var gl = ndOptionLabel(gbtns[gi]);
+                  if (gl) groupLabels.push(gl.slice(0, 24));
+                }
+              }
+              var groupJoin = groupLabels.join(' / ');
+              var allDenyish = groupLabels.length > 0 && groupLabels.every(function (x) {
+                return /拒绝|取消|暂不|稍后|不同意|否|Deny|Cancel|Not now/i.test(x);
+              });
+              // 已经被识别并处理过的卡（组里有「允许 / 始终允许 / 同意 / Allow」）不再进未识别榜单，
+              // 否则每点一张授权卡都会顺带把它的「拒绝」选项记一条，榜单立刻变成噪声（实测 1.15.27 发现）。
+              var hasAllowLike = groupLabels.some(function (x) {
+                return /^(允许|始终允许|同意|同意授权|Allow|Yes|批准)/i.test(x.replace(/^\d+\s*/, ''));
+              });
+              if (looksLikeAsk && !allDenyish && !hasAllowLike) {
+                var uKey = 'u|' + ownText.slice(0, 80);
                 var uNow = Date.now();
                 if (!ndSkipAuditSeen[uKey] || uNow - ndSkipAuditSeen[uKey] > 600000) {
                   ndSkipAuditSeen[uKey] = uNow;
                   ndDebugState.unrecognized = (ndDebugState.unrecognized || 0) + 1;
-                  toNdAudit('skip', 'unrecognized:' + t.slice(0, 80));
+                  ndDebugState.unrecognizedLast = groupJoin.slice(0, 90);
+                  toNdAudit('skip', 'unrecognized:' + groupJoin.slice(0, 90));
                 }
               }
             }
