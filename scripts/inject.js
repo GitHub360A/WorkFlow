@@ -1758,6 +1758,9 @@ function stashContentMatches(expected, current) {
  *   · sensitiveProtection.allowAccess       「允许访问」      敏感凭证拦截卡 ingress 的 allow_once
  *   · sensitiveProtection.allowEncryptedAccess 「允许加密访问（推荐）」 ingress-protectable / protect-only 选项
  *   · sensitiveProtection.allowAndProtect   「允许，并加密保护」
+ *   · 读取文件询问卡（2026-12-25 实测）    「允许读取」      读取文件命中询问规则时的只读授权
+ *     （机主的 WorkBuddy 任务读 .ssh 私钥被这张卡挡住、WorkFlow 没放行；确认它是只读授权、
+ *       自身没有写/删除/外发含义，才纳入「允许一次」白名单；「允许发送」「允许写入」仍不收录）
  *
  * 故意不收录（自动放行会造成真实损失或提权，必须留人工把关）：
  *   · sensitiveProtection.allowSend 「允许发送」  凭证外发（egress）→ 自动点等于静默外泄；
@@ -1766,13 +1769,13 @@ function stashContentMatches(expected, current) {
  *   · teamMember 的「本次允许」       其他成员请求执行工具，不是本机自动化的目标。
  */
 // [no-disturb-labels:begin]
-var ND_ALLOW_ONCE_LABELS = /^(允许|允许一次|允许访问|允许，并加密保护|允许加密访问（推荐）|允许加密访问|Allow|Allow once|Allow access|Allow and encrypt|Allow encrypted access( \(Recommended\))?|Yes|同意|批准|确认允许)$/i;
+var ND_ALLOW_ONCE_LABELS = /^(允许|允许一次|允许读取|允许读取文件|仅允许读取|允许访问|允许，并加密保护|允许加密访问（推荐）|允许加密访问|Allow|Allow once|Allow read|Allow access|Allow and encrypt|Allow encrypted access( \(Recommended\))?|Yes|同意|批准|确认允许)$/i;
 var ND_ALLOW_SESSION_LABELS = /始终允许|Always\s*allow/i;
 // 决策组按钮数量上限，也是「还在卡片内」的判据：超过即视为已上溯到会话/页面容器，停止。
 var ND_MAX_DECISION_BUTTONS = 12;
 var ND_DENY_HINTS = /拒绝|禁止|取消删除|Deny/i;
 var ND_CREDIT_HINTS = /积分|信用|credit|消耗|付费|支付|费用|金额|余额|扣费/i;
-var ND_CONFIRM_HINTS = /批量删除|沙箱|越界|越权|系统级工具|系统工具|权限|允许访问|允许加密访问|将运行|需要你确认|需要你的确认|确认允许|检测到|受保护|敏感|凭据|凭证|黑名单|sandbox|approval|permission/i;
+var ND_CONFIRM_HINTS = /批量删除|沙箱|越界|越权|系统级工具|系统工具|权限|允许访问|允许加密访问|允许读取|需要确认|需要你确认|需要你的确认|确认允许|询问规则|读取文件|将运行|检测到|受保护|敏感|凭据|凭证|黑名单|sandbox|approval|permission|read file/i;
 
 // Pure approval-label/context gate shared by the renderer fallback and tests.
 // Keep this deliberately narrow: a generic "确认" button must never qualify.
@@ -22485,6 +22488,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     sleepSyncTimer = setBuildInterval(syncSleepState, 30000);
     // 免打扰：启动即同步开关状态（若「弹窗自动点允许」已开启则挂上观察者，无需打开增强页）
     setBuildTimeout(syncNoDisturb, 1200);
+    // 2026-12-25 实测坑：手动重挂注入（POST /api/inject）时，旧实例的 disposer 会把新实例刚建的
+    // 定时器一并清掉，免打扰观察者就永远挂不上（重挂后 __wbsNdDebug() 显示 observer=false、switches=null），
+    // 表现就是「授权卡挂着没人点」。所以这里不依赖定时器，boot 末尾立刻同步一次。
+    try { syncNoDisturb(true); } catch (e) {}
     // 免打扰周期同步（30s）：开关可能被其它会话/外部改动，周期拉取保证
     // 「弹窗自动点允许」观察者及时启动/停止，避免弹窗出现后不被自动允许。
     if (!ndSyncTimer) ndSyncTimer = setBuildInterval(function () { syncNoDisturb(false); }, 30000);

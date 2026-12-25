@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * WorkBuddy 启动即拉起 WorkFlow（Node 原生常驻监听，1.15.16 新增；1.15.17 改判据）
+ * WorkBuddy 启动即拉起 WorkFlow（Node 原生常驻监听，1.15.16 新增；1.15.17 改判据；1.15.18 加运行监控）
  *
  * 背景：1.15.15 已把「双向互拉」搬到 WorkFlow 自己的 Node 启动器（wf-launch.js），但只有点桌面两个图标
  * （启动WorkBuddy.vbs / 启动WorkFlow.vbs）时才立刻互拉；直接双击 WorkBuddy-app.exe 启动时，只能等
@@ -20,6 +20,7 @@
 'use strict';
 
 const fs = require('fs');
+const http = require('http');
 const net = require('net');
 const os = require('os');
 const path = require('path');
@@ -108,6 +109,113 @@ function touchLock() {
   try { const now = new Date(); fs.utimesSync(LOCK, now, now); } catch (_) {}
 }
 
+// ---- 运行监控（1.15.18 新增）----
+// 机主要求「随时能看 WorkFlow 实时运行状态，出问题及时调整修复」。监听本来就 3 秒一拍，顺手每 60 秒
+// 采一条快照落盘（不新增进程、不新增窗口、不杀任何东西），并对四类异常当场记告警：
+//   ① 17900 连续 3 次采样不在（链真掉了）；② 17900 在监听但 /api/status 3 秒不回（daemon 卡死）；
+//   ③ daemon pid 变了（链被重建，即抖动/闪断）；④ watchdog 心跳 ageS > 150（看门自己停了）。
+// 采样落 reports\runtime-monitor.jsonl（滚动保留 2 万行，约 8 天），摘要落 data\runtime-monitor-summary.json，
+// 告警落 reports\monitor-alerts.log（同类 6 小时去重，避免刷屏淹没真事件）。
+const MONITOR = 'E:\\workbuddy\\WorkFlow\\reports\\runtime-monitor.jsonl';
+const ALERTS = 'E:\\workbuddy\\WorkFlow\\reports\\monitor-alerts.log';
+const SUMMARY = path.join(DATA_DIR, 'runtime-monitor-summary.json');
+const TOKEN_FILE = path.join(DATA_DIR, '.api-token');
+const SAMPLE_MS = 60 * 1000;
+const ALERT_DEDUPE_MS = 6 * 3600 * 1000;
+const MONITOR_KEEP_LINES = 20000;
+const WD_STALL_AGE_S = 150;
+
+const mon = { lastSampleAt: 0, lastDaemonPid: null, flaps: 0, apiMiss: 0, dedupe: Object.create(null), wb: false, via: 'none' };
+
+function apiGet(p, timeout = 3000) {
+  return new Promise((resolve) => {
+    let token = '';
+    try { token = String(fs.readFileSync(TOKEN_FILE, 'utf8')).trim(); } catch (_) {}
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    let req;
+    try {
+      req = http.request({ host: '127.0.0.1', port: PORT, path: p, method: 'GET', headers: { 'X-WorkFlow-Token': token }, timeout }, (res) => {
+        let body = '';
+        res.on('data', (d) => { body += d; });
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(body); } catch (_) {}
+          finish({ ok: res.statusCode === 200 && json !== null, status: res.statusCode, body: json });
+        });
+      });
+    } catch (_) { return finish({ ok: false, status: 0, body: null }); }
+    req.on('timeout', () => { try { req.destroy(); } catch (_) {} finish({ ok: false, status: 0, body: null }); });
+    req.on('error', () => finish({ ok: false, status: 0, body: null }));
+    req.end();
+  });
+}
+
+function alertOnce(kind, msg) {
+  const now = Date.now();
+  if (mon.dedupe[kind] && now - mon.dedupe[kind] < ALERT_DEDUPE_MS) return;
+  mon.dedupe[kind] = now;
+  try { fs.appendFileSync(ALERTS, `[${new Date().toISOString().slice(0, 19)}] ${kind} ${msg}\r\n`); } catch (_) {}
+  log(`监控告警 [${kind}] ${msg}`);
+}
+
+function monitorLines() {
+  try { return fs.readFileSync(MONITOR, 'utf8').split(/\r?\n/).filter(Boolean); } catch (_) { return []; }
+}
+
+function writeSummary(last) {
+  const lines = monitorLines();
+  const since = Date.now() - 24 * 3600 * 1000;
+  const win = [];
+  for (const l of lines) {
+    try { const o = JSON.parse(l); if (Date.parse(o.at) >= since) win.push(o); } catch (_) {}
+  }
+  const total = win.length;
+  const down = win.filter((o) => !o.api).length;
+  const flaps = total > 1 ? Math.max(0, (win[total - 1].flaps || 0) - (win[0].flaps || 0)) : 0;
+  const s = {
+    at: last.at, windowHours: 24, samples: total,
+    apiUpPct: total ? Number(((1 - down / total) * 100).toFixed(1)) : null,
+    apiDownSamples: down, flaps24h: flaps, flapsTotal: mon.flaps, wdStallAgeS: WD_STALL_AGE_S, last,
+  };
+  try { fs.writeFileSync(SUMMARY, JSON.stringify(s), 'utf8'); } catch (_) {}
+  if (lines.length > MONITOR_KEEP_LINES) {
+    try { fs.writeFileSync(MONITOR, lines.slice(-MONITOR_KEEP_LINES).join('\n') + '\n', 'utf8'); } catch (_) {}
+  }
+}
+
+async function sampleRuntime(wb, api, via, now) {
+  if (now - mon.lastSampleAt < SAMPLE_MS) return;
+  mon.lastSampleAt = now;
+  const st = api ? await apiGet('/api/status') : { ok: false, status: 0, body: null };
+  const hc = api && st.ok ? await apiGet('/api/health-chain') : { ok: false, status: 0, body: null };
+  const daemonPid = (st.ok && st.body && st.body.pid) ? Number(st.body.pid) : null;
+  const version = (st.ok && st.body) ? (st.body.version || null) : null;
+  const cdp = !!(st.ok && st.body && st.body.cdp && st.body.cdp.connected === true);
+  const wd = (hc.ok && hc.body && hc.body.watchdog) ? hc.body.watchdog : {};
+  const rec = {
+    at: new Date().toISOString(), wb, via, api, daemonPid, version, cdp,
+    wdPid: wd.pid === undefined ? null : wd.pid, wdAgeS: wd.ageS === undefined ? null : wd.ageS, flaps: mon.flaps,
+  };
+  try { fs.appendFileSync(MONITOR, JSON.stringify(rec) + '\n'); } catch (_) {}
+  if (!api) {
+    mon.apiMiss += 1;
+    if (mon.apiMiss >= 3) alertOnce('api-down', `17900 连续 ${mon.apiMiss} 次采样不在（60 秒一次）`);
+  } else {
+    mon.apiMiss = 0;
+    if (!st.ok) alertOnce('api-unresponsive', '17900 在监听但 /api/status 3 秒内没返回（daemon 可能卡住）');
+  }
+  if (daemonPid && mon.lastDaemonPid && daemonPid !== mon.lastDaemonPid) {
+    mon.flaps += 1;
+    alertOnce('chain-flap', `守护链重建：daemon pid ${mon.lastDaemonPid} → ${daemonPid}（版本 ${version}）`);
+  }
+  if (daemonPid) mon.lastDaemonPid = daemonPid;
+  if (wd.ageS !== undefined && wd.ageS !== null && Number(wd.ageS) > WD_STALL_AGE_S) {
+    alertOnce('wd-stall', `watchdog 心跳停滞 ageS=${wd.ageS}（pid ${wd.pid}）`);
+  }
+  writeSummary(rec);
+}
+
 function triggerLaunch(reason) {
   if (!fs.existsSync(NODE) || !fs.existsSync(LAUNCHER)) {
     log(`触发失败：node.exe 或 wf-launch.js 不存在（程序目录被动过？）`);
@@ -176,6 +284,9 @@ async function cycle(prev) {
   prev.api17900 = api;
   prev.paused = paused;
   prev.action = action;
+  mon.wb = wb;
+  mon.via = det.via;
+  await sampleRuntime(wb, api, det.via, now);
   return prev;
 }
 
