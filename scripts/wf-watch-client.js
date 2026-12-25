@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /**
- * WorkBuddy 启动即拉起 WorkFlow（Node 原生常驻监听，1.15.16 新增）
+ * WorkBuddy 启动即拉起 WorkFlow（Node 原生常驻监听，1.15.16 新增；1.15.17 改判据）
  *
  * 背景：1.15.15 已把「双向互拉」搬到 WorkFlow 自己的 Node 启动器（wf-launch.js），但只有点桌面两个图标
  * （启动WorkBuddy.vbs / 启动WorkFlow.vbs）时才立刻互拉；直接双击 WorkBuddy-app.exe 启动时，只能等
  * WorkFlow-KeepAlive 那个 5 分钟节拍兜底。机主要求「客户端一启动就把 WorkFlow 拉起来」。
  *
  * 本脚本就是一个常驻的轻量进程（wscript 无窗口唤起，随登录启动）：
- *   每 4 秒看一次 WorkBuddy 进程 + 17900 端口；只在「客户端在跑、WorkFlow 没起」时动作，
+ *   每 3 秒看一次客户端活动证据（9226 调试端口 / 客户端 main.log 新鲜度）+ 17900 端口；只在「客户端在跑、WorkFlow 没起」时动作，
  *   动作方式是 node 直接跑 wf-launch.js --entry=workflow（同一套自身启动逻辑，不经过 cmd / PowerShell）。
  * 铁律：
- *   1) 绝不杀、不重启 WorkBuddy（只 tasklist 只读判断）；
+ *   1) 绝不杀、不重启 WorkBuddy（只做端口与日志文件 mtime 的只读判断）；
  *   2) 不新增任何窗口（wscript Run 的窗口样式传 0，node 自身 windowsHide）；
  *   3) 可暂停：存在 %TEMP%\wf-watch.pause 就只记日志不动手（测试停链时用）；
  *   4) 动作带防抖（20 秒内不重复触发同一次启动），避免链在起的过程中被连环拉。
@@ -23,7 +23,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 
 const APP_DIR = 'D:\\Program Files\\WorkFlow';
 const DATA_DIR = 'E:\\workbuddy\\WorkFlow\\reports\\data-1.14.13';
@@ -34,11 +34,20 @@ const LAUNCHER = path.join(APP_DIR, 'scripts', 'wf-launch.js');
 const LOCK = path.join(os.tmpdir(), 'wf-watch-client.lock');
 const PAUSE = path.join(os.tmpdir(), 'wf-watch.pause');
 const PORT = 17900;
+const CDP_PORT = 9226;
+// 客户端活动判据（1.15.17 改法）：本机 tasklist 单次实测 11–30 秒（性能计数器异常），
+// 4 秒轮询里用它既拖住监听又会 timeout 误判「客户端未在运行」。改成两路廉价证据：
+//  ① 9226 调试端口在监听（我方入口拉起的客户端一定带 --remote-debugging-port）；
+//  ② 客户端自己的 main.log 最近 300 秒内写过（直启也一样在写，关了就会停）。
+const CLIENT_LOGS = [
+  'E:\\workbuddy\\data\\.workbuddy\\logs\\main.log',
+  'C:\\Users\\admin\\.workbuddy\\logs\\main.log',
+];
 
 const argv = process.argv.slice(2);
 const ONCE = argv.includes('--once');
 const DRY = argv.includes('--dry-run');
-const INTERVAL = Math.max(2000, Number((argv.find((a) => a.startsWith('--interval=')) || '--interval=4000').split('=')[1]) || 4000);
+const INTERVAL = Math.max(2000, Number((argv.find((a) => a.startsWith('--interval=')) || '--interval=3000').split('=')[1]) || 3000);
 
 function log(msg) {
   const line = `[${new Date().toISOString().slice(0, 19)}] ${msg}\r\n`;
@@ -59,32 +68,44 @@ function portOpen(port, timeout = 700) {
   });
 }
 
-// 只读进程表（tasklist 是系统自带可执行文件，不是 shell）
-function workBuddyRunning() {
-  try {
-    const r = spawnSync('tasklist.exe', ['/FI', 'IMAGENAME eq WorkBuddy-app.exe', '/FO', 'CSV', '/NH'], {
-      encoding: 'utf8', windowsHide: true, timeout: 15000,
-    });
-    const out = String((r && r.stdout) || '');
-    return /WorkBuddy-app\.exe/i.test(out) && !/INFO:|No tasks|没有运行/i.test(out);
-  } catch (_) { return false; }
+// 客户端是否在跑：只看两路廉价证据，绝不 4 秒跑一次 tasklist（本机实测单次 11–30 秒）
+// 返回 { running, via }，via 写进状态文件，便于事后取证是谁判的
+async function workBuddyRunning() {
+  if (await portOpen(CDP_PORT)) return { running: true, via: 'cdp-9226' };
+  const now = Date.now();
+  for (const f of CLIENT_LOGS) {
+    try {
+      const st = fs.statSync(f);
+      if (now - st.mtimeMs <= 300 * 1000) return { running: true, via: 'main.log' };
+    } catch (_) {}
+  }
+  return { running: false, via: 'none' };
 }
 
 function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (_) { return false; }
 }
 
-// 单实例：本脚本是常驻的，绝不能被第二份叠加（计划任务补起时会重复触发）
+// 单实例：本脚本是常驻的，绝不能被第二份叠加（看门补起时会重复触发）
+// 坑（1.15.17 实测踩到）：只凭 pid 判活不够 —— Windows 会复用 pid，旧监听被杀后锁里的 9016
+// 被 msedge 复用，pidAlive 返回 true，新监听永远不敢起。所以再加一道「锁文件 mtime」：
+// 活着的监听每轮都会 touch 锁，超过 120 秒没动就当陈旧锁直接接管。
+const LOCK_STALE_MS = 120 * 1000;
 function takeLock() {
   try {
     if (fs.existsSync(LOCK)) {
       const pid = parseInt(String(fs.readFileSync(LOCK, 'utf8') || '').trim(), 10);
-      if (pid && pid !== process.pid && pidAlive(pid)) return false;
+      const ageMs = Date.now() - fs.statSync(LOCK).mtimeMs;
+      if (pid && pid !== process.pid && pidAlive(pid) && ageMs <= LOCK_STALE_MS) return false;
+      if (ageMs > LOCK_STALE_MS) log(`陈旧锁（pid=${pid}，${Math.round(ageMs / 1000)} 秒未 touch），直接接管`);
       try { fs.unlinkSync(LOCK); } catch (_) {}
     }
     fs.writeFileSync(LOCK, String(process.pid));
     return true;
   } catch (_) { return true; }
+}
+function touchLock() {
+  try { const now = new Date(); fs.utimesSync(LOCK, now, now); } catch (_) {}
 }
 
 function triggerLaunch(reason) {
@@ -117,7 +138,8 @@ function writeState(patch) {
 
 async function cycle(prev) {
   const paused = fs.existsSync(PAUSE);
-  const wb = workBuddyRunning();
+  const det = await workBuddyRunning();
+  const wb = det.running;
   const api = await portOpen(PORT);
   const now = Date.now();
   let action = 'none';
@@ -129,26 +151,26 @@ async function cycle(prev) {
     const lastAt = Number(prev.lastTriggerAt || 0);
     if (now - lastAt < 20000) {
       action = 'debounced';
-      log(`客户端在跑、WorkFlow 未就绪，但 ${Math.round((now - lastAt) / 1000)} 秒前刚触发过，本次跳过（防抖）`);
-    } else if (triggerLaunch('客户端已启动 + 17900 未监听')) {
+      log(`客户端在跑（判据 ${det.via}）、WorkFlow 未就绪，但 ${Math.round((now - lastAt) / 1000)} 秒前刚触发过，本次跳过（防抖）`);
+    } else if (triggerLaunch(`客户端已启动（判据 ${det.via}）+ 17900 未监听`)) {
       action = 'triggered';
       prev.lastTriggerAt = now;
     } else {
       action = 'trigger-failed';
     }
   } else if (wb && api && prev.api17900 !== true) {
-    log('客户端在跑且 WorkFlow 已就绪，进入静默监听');
+    log(`客户端在跑（判据 ${det.via}）且 WorkFlow 已就绪，进入静默监听`);
   } else if (!wb && api && prev.wbRunning !== false) {
-    log('客户端未在运行（WorkFlow 继续值守），保持监听');
+    log('客户端未在运行（9226 未监听、main.log 也超过 5 分钟没写），WorkFlow 继续值守');
   }
 
   // 心跳日志每 30 分钟一条，避免日志膨胀；状态文件每次都写（很小）
   if (now - Number(prev.lastBeatAt || 0) > 30 * 60 * 1000) {
-    log(`心跳：客户端=${wb ? '在跑' : '未运行'} 17900=${api ? '在' : '不在'} 间隔=${INTERVAL}ms`);
+    log(`心跳：客户端=${wb ? '在跑' : '未运行'} 判据=${det.via} 17900=${api ? '在' : '不在'} 间隔=${INTERVAL}ms`);
     prev.lastBeatAt = now;
   }
   if (prev.wbRunning !== wb || prev.api17900 !== api || prev.action !== action) {
-    writeState({ wbRunning: wb, api17900: api, action });
+    writeState({ wbRunning: wb, detectVia: det.via, api17900: api, action });
   }
   prev.wbRunning = wb;
   prev.api17900 = api;
@@ -171,7 +193,7 @@ async function cycle(prev) {
   }
   // 常驻：单次异常只记日志，绝不退出（退出就意味着客户端直启时没人拉 WorkFlow 了）
   for (;;) {
-    try { await cycle(prev); } catch (e) { log(`本轮异常：${e.message}`); }
+    try { touchLock(); await cycle(prev); } catch (e) { log(`本轮异常：${e.message}`); }
     await new Promise((r) => setTimeout(r, INTERVAL));
   }
 })();
