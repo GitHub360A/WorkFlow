@@ -17382,7 +17382,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndScanRoots = [];
     // 自检出口：把「观察者到底挂没挂上、上次扫描/同步是何时、失败原因」暴露给 CDP 取证。
     // 面板上「授权没自动放行」时先看这里，不用再猜。
-    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, scans: 0, unrecognized: 0 };
+    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, scans: 0, unrecognized: 0, lastScanMs: 0, maxScanMs: 0, fullScans: 0, queuedScans: 0, idleSkips: 0 };
     try {
       window.__wbsNdDebug = function () { return ndDebugState; };
     } catch (_) {}
@@ -20149,6 +20149,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     // 这类卡从此一个都点不动（2026-12-21 之后审计归零就是证据）。
     var ND_OPTION_SELECTOR = 'button,[class*="_optionItem_"],[role="option"],[role="button"]';
     var ndSkipAuditSeen = Object.create(null);
+    // 扫描降本（1.15.26）：机主反馈「WorkBuddy 加载特别慢」，而页面侧每 4 秒被守护推一次全页扫描。
+    // 实测全页扫描单次 56ms（108 个按钮的页面），其中大头是「每个按钮 × 8 层祖先 × textContent」重复取文本。
+    // 两处改进：① 同一次扫描内按容器缓存文案；② 观察者没报新节点时，全页兜底扫描最长 15 秒一次。
+    var ndScanTextCache = null;
+    var ND_FULL_SCAN_IDLE_MS = 15000;
+    var ndLastFullScanAt = 0;
+    function ndBoxText(box) {
+      if (!box) return '';
+      if (!ndScanTextCache) return String(box.textContent || '').slice(0, 700);
+      var hit = ndScanTextCache.get(box);
+      if (hit !== undefined) return hit;
+      var t = String(box.textContent || '');
+      if (t.length > 700) t = t.slice(0, 700);
+      try { ndScanTextCache.set(box, t); } catch (e) {}
+      return t;
+    }
     function ndNormalizeLabel(t) {
       return String(t || '').trim().replace(/^\d+\s*/g, '');
     }
@@ -20202,8 +20218,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         // 误判成扣费弹窗而永不点击（历史故障：弹窗一个都点不动）；② 关键词命中变成
         // 「整段会话开头恰好含关键词」的碰运气。
         if (count > ND_MAX_DECISION_BUTTONS) break;
-        var current = String(box.textContent || '');
-        if (current.length > 700) current = current.slice(0, 700);
+        var current = ndBoxText(box);
         text = current;
         if (ND_CREDIT_PATTERN.test(current)) creditSeen = true;
         hasDeny = ND_DENY_WORD.test(current);
@@ -20234,8 +20249,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         var opts = box.querySelectorAll(ND_OPTION_SELECTOR);
         count = opts ? opts.length : 0;
         if (count > ND_MAX_DECISION_BUTTONS) break;
-        var cur = String(box.textContent || '');
-        if (cur.length > 700) cur = cur.slice(0, 700);
+        var cur = ndBoxText(box);
         text = cur;
         if (ND_CREDIT_PATTERN.test(cur)) creditSeen = true;
         var kind = (typeof classifyNoDisturbRecommendedCandidate === 'function')
@@ -20255,9 +20269,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function scanNoDisturbApproval() {
       var doc = (window && window.document) || document;
       if (!doc) return;
+      var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+      ndScanTextCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
       ndDebugState.lastScanAt = new Date().toISOString();
       ndDebugState.scans = (ndDebugState.scans || 0) + 1;
-      var roots = (typeof ndScanRoots !== 'undefined' && ndScanRoots.length) ? ndScanRoots.splice(0, ndScanRoots.length) : [doc.body];
+      var queued = (typeof ndScanRoots !== 'undefined' && ndScanRoots.length) ? ndScanRoots.splice(0, ndScanRoots.length) : [];
+      var roots;
+      if (queued.length) {
+        roots = queued;
+        ndDebugState.queuedScans = (ndDebugState.queuedScans || 0) + 1;
+      } else {
+        // 观察者没报新节点：全页兜底扫描节流到 15 秒一次（观察者没挂上时不节流，必须每拍扫）。
+        var nowMs = Date.now();
+        if (ndDebugState.observer && nowMs - ndLastFullScanAt < ND_FULL_SCAN_IDLE_MS) {
+          ndDebugState.idleSkips = (ndDebugState.idleSkips || 0) + 1;
+          return;
+        }
+        ndLastFullScanAt = nowMs;
+        ndDebugState.fullScans = (ndDebugState.fullScans || 0) + 1;
+        roots = [doc.body];
+      }
       var seen = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
       for (var r = 0; r < roots.length; r++) {
         var root = roots[r];
@@ -20338,6 +20369,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           try { if (b.click) b.click(); } catch (e) {}
         }
       }
+      // 单拍耗时留证：机主问「为什么加载慢」时，先看这个数（未优化前 108 按钮页面约 56ms/拍）。
+      var t1 = (window.performance && performance.now) ? performance.now() : Date.now();
+      ndDebugState.lastScanMs = Math.round((t1 - t0) * 10) / 10;
+      if (!(ndDebugState.maxScanMs > ndDebugState.lastScanMs)) ndDebugState.maxScanMs = ndDebugState.lastScanMs;
     }
     function toNdAudit(kind, matched) {
       // skip = 看起来像授权但没点（决策题/扣费/外发等），必须单独记成 skip，
