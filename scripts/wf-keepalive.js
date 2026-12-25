@@ -26,6 +26,9 @@ const WATCHDOG = path.join(APP_DIR, 'scripts', 'watchdog.js');
 const PORT = 17900;
 const WD_PORT = 47932;
 const PROFILE_ID = 'workbuddy-cn';
+// 1.15.16：随登录常驻的「客户端启动监听」也要看住（它挂了就没人把「直启客户端」接上 WorkFlow）
+const WATCH_LOCK = path.join(os.tmpdir(), 'wf-watch-client.lock');
+const WATCH_VBS = path.join(APP_DIR, 'wf-watch-client.vbs');
 
 const argv = process.argv.slice(2);
 const DRY = argv.includes('--dry-run');
@@ -123,8 +126,25 @@ function relaunch() {
   finally { if (typeof out === 'number') { try { fs.closeSync(out); } catch (_) {} } }
 }
 
-async function waitPort(port, seconds) {
-  const deadline = Date.now() + seconds * 1000;
+// 客户端启动监听（wf-watch-client.js）保活：锁文件里的 pid 活着就不动，否则用同一个 VBS 入口补起
+function ensureClientWatch() {
+  try {
+    if (fs.existsSync(WATCH_LOCK)) {
+      const pid = parseInt(String(fs.readFileSync(WATCH_LOCK, 'utf8') || '').trim(), 10);
+      if (pid) {
+        try { process.kill(pid, 0); return 'alive'; } catch (_) {}
+      }
+    }
+    if (!fs.existsSync(WATCH_VBS)) return 'missing-vbs';
+    if (DRY) { log('[dry-run] 会补起客户端启动监听（wf-watch-client.vbs）'); return 'dry-run'; }
+    const child = spawn('wscript.exe', ['//nologo', WATCH_VBS], { detached: true, windowsHide: true, stdio: 'ignore' });
+    child.unref();
+    log(`客户端启动监听不在，已补起 pid=${child.pid}（wscript 无窗口 → node 常驻）`);
+    return 'relaunched';
+  } catch (e) { log(`补起客户端启动监听失败：${e.message}`); return 'failed'; }
+}
+
+async function waitPort(port, seconds) {  const deadline = Date.now() + seconds * 1000;
   while (Date.now() < deadline) {
     if (await portOpen(port)) return true;
     await new Promise((r) => setTimeout(r, 3000));
@@ -167,8 +187,9 @@ async function waitPort(port, seconds) {
         }
       }
     }
+    const watch = ensureClientWatch();
     try {
-      fs.writeFileSync(STATE, JSON.stringify({ at: new Date().toISOString(), api17900: api, watchdog47932: wd, action }), 'utf8');
+      fs.writeFileSync(STATE, JSON.stringify({ at: new Date().toISOString(), api17900: api, watchdog47932: wd, action, clientWatch: watch }), 'utf8');
     } catch (_) {}
   } finally {
     try { fs.unlinkSync(LOCK); } catch (_) {}
