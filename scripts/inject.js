@@ -1769,8 +1769,11 @@ function stashContentMatches(expected, current) {
  *   · teamMember 的「本次允许」       其他成员请求执行工具，不是本机自动化的目标。
  */
 // [no-disturb-labels:begin]
-var ND_ALLOW_ONCE_LABELS = /^(允许|允许一次|允许读取|允许读取文件|仅允许读取|允许访问|允许，并加密保护|允许加密访问（推荐）|允许加密访问|Allow|Allow once|Allow read|Allow access|Allow and encrypt|Allow encrypted access( \(Recommended\))?|Yes|同意|批准|确认允许)$/i;
+var ND_ALLOW_ONCE_LABELS = /^(允许|允许一次|允许读取|允许读取文件|仅允许读取|允许访问|允许访问网络|允许联网|允许，并加密保护|允许加密访问（推荐）|允许加密访问|允许继续|Allow|Allow once|Allow read|Allow access|Allow network|Allow and encrypt|Allow encrypted access( \(Recommended\))?|Yes|同意|批准|确认允许)$/i;
 var ND_ALLOW_SESSION_LABELS = /始终允许|Always\s*allow/i;
+// 「运行/执行命令」类放行单独一档：只有面板「命令执行」开关开着才认，
+// 因为这条一旦点中就是真的在本机跑命令，不能靠通用白名单顺手放过。
+var ND_ALLOW_COMMAND_LABELS = /^允许(执行|运行)(命令|脚本)?$/i;
 // 决策组按钮数量上限，也是「还在卡片内」的判据：超过即视为已上溯到会话/页面容器，停止。
 var ND_MAX_DECISION_BUTTONS = 12;
 var ND_DENY_HINTS = /拒绝|禁止|取消删除|Deny/i;
@@ -1811,6 +1814,8 @@ function classifyNoDisturbApprovalCandidate(input) {
   var kind = null;
   if (ND_ALLOW_SESSION_LABELS.test(label)) kind = 'session';
   else if (ND_ALLOW_ONCE_LABELS.test(label) || (/^Yes/i.test(label) && label.length < 24)) kind = 'once';
+  // 命令放行要额外受 commands 开关约束（缺省视为开，与守护侧默认一致）
+  else if (ND_ALLOW_COMMAND_LABELS.test(label) && value.commandsEnabled !== false) kind = 'once';
   if (!kind || value.disabled || value.ariaDisabled) return null;
   var context = String(value.context || '').slice(0, 700);
   if (value.creditSeen || ND_CREDIT_HINTS.test(context)) return null;
@@ -17377,7 +17382,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndScanRoots = [];
     // 自检出口：把「观察者到底挂没挂上、上次扫描/同步是何时、失败原因」暴露给 CDP 取证。
     // 面板上「授权没自动放行」时先看这里，不用再猜。
-    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, scans: 0 };
+    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, scans: 0, unrecognized: 0 };
     try {
       window.__wbsNdDebug = function () { return ndDebugState; };
     } catch (_) {}
@@ -17385,6 +17390,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndBulkBusy = false;
     var ndSyncTimer = null; // 免打扰状态周期同步（确保外部/其它会话改动后观察者自动收敛）
     var ndRecommendedEnabled = true; // 「选项题自动选推荐项」：默认开（机主要的就是无人值守），可在面板关掉
+    var ndCommandsEnabled = true;    // 「命令执行」：关掉后「允许执行/允许运行」类放行一律不点
     // 开关定义：id/配置名/确认弹窗文案（开启时弹窗，红字确认）
     var ND_DEFS = [
       {
@@ -17645,6 +17651,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (switches.autoApprove) startNoDisturbAutoApprove();
       else stopNoDisturbAutoApprove();
       ndRecommendedEnabled = switches.autoRecommended === undefined ? true : !!switches.autoRecommended;
+      ndCommandsEnabled = switches.commands === undefined ? true : !!switches.commands;
     }
 
     /* ———— 持续会话 · 会话异常中断（Auto-Continue 监控，macOS only）————
@@ -20207,6 +20214,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           hasDeny: hasDeny,
           buttonCount: count,
           hasOnce: hasOnce,
+          commandsEnabled: (typeof ndCommandsEnabled === 'undefined' ? true : ndCommandsEnabled),
           creditSeen: creditSeen,
           disabled: button.disabled,
           ariaDisabled: button.getAttribute('aria-disabled') === 'true',
@@ -20285,6 +20293,35 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 ndSkipAuditSeen[skipKey] = nowTs;
                 ndDebugState.skips += 1;
                 toNdAudit('skip', t);
+              }
+            }
+            // 看不出来是什么、但像决策卡的按钮：单独记一条 unrecognized 审计。
+            // 机主原话「好多都不能放行」，只看已识别的项永远不知道漏在哪，
+            // 必须把真实文案攒下来才能照着补。同一文案 10 分钟只记一次，单页上限 200 条。
+            // 降噪（1.15.24）：只能用「卡片自己」的文案判断像不像在问人，不能用累积的祖先文本。
+            // 反例：侧边栏的「默认权限」「Hy4.1 flash」按钮，祖先文本里恰好混进了页面别处的问句 → 误记。
+            var ownBox = b.parentElement;
+            var ownCount = 0;
+            var ownText = '';
+            for (var ob = 0; ob < 5 && ownBox; ob++) {
+              var cnt = ownBox.querySelectorAll ? ownBox.querySelectorAll(ND_OPTION_SELECTOR).length : 0;
+              if (cnt >= 2 && cnt <= ND_MAX_DECISION_BUTTONS) {
+                ownCount = cnt;
+                ownText = String(ownBox.textContent || '').slice(0, 300);
+                break;
+              }
+              ownBox = ownBox.parentElement;
+            }
+            if (ownCount && ownText && (ndDebugState.unrecognized || 0) < 200) {
+              var looksLikeAsk = /[?？]|是否|要不要|请选择|需要确认|需要你确认|命中询问规则/.test(ownText);
+              if (looksLikeAsk) {
+                var uKey = 'u|' + t.slice(0, 60);
+                var uNow = Date.now();
+                if (!ndSkipAuditSeen[uKey] || uNow - ndSkipAuditSeen[uKey] > 600000) {
+                  ndSkipAuditSeen[uKey] = uNow;
+                  ndDebugState.unrecognized = (ndDebugState.unrecognized || 0) + 1;
+                  toNdAudit('skip', 'unrecognized:' + t.slice(0, 80));
+                }
               }
             }
             continue;

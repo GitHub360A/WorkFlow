@@ -10505,6 +10505,51 @@ function setNoDisturbSwitch(name, enabled) {
   return readNoDisturbState();
 }
 
+/* 放行覆盖率：把 audit-log/no-disturb.jsonl 按天聚合。
+ * 输出：days 内 clicked 按类型分布、skip 未识别文案 TOP，以及「最后一条放行」时间。
+ * 用途：机主问「到底漏了哪些卡」时，直接给出文案榜，而不是让人翻日志。 */
+function readNoDisturbCoverage(days) {
+  const span = Math.max(1, Math.min(90, Number(days) || 7));
+  const file = path.join(PROFILE.dataRoot, 'audit-log', 'no-disturb.jsonl');
+  const since = Date.now() - span * 24 * 3600 * 1000;
+  const out = { days: span, file, exists: false, total: 0, approve: {}, skip: {}, unrecognizedTop: [], lastApproveAt: '' };
+  try {
+    if (!fs.existsSync(file)) return out;
+    out.exists = true;
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    for (const raw of lines) {
+      if (!raw.trim()) continue;
+      let row = null;
+      try { row = JSON.parse(raw); } catch (_) { continue; }
+      const ts = Date.parse(row.ts || '');
+      if (!Number.isFinite(ts) || ts < since) continue;
+      out.total += 1;
+      const action = String(row.action || '');
+      const matched = String(row.matched || '');
+      if (action === 'auto-approve') {
+        const kind = matched.split(':')[0] || 'once';
+        out.approve[kind] = (out.approve[kind] || 0) + 1;
+        out.lastApproveAt = row.ts || out.lastApproveAt;
+      } else if (action === 'skip') {
+        if (matched.startsWith('unrecognized:')) {
+          const label = matched.slice('unrecognized:'.length).slice(0, 80);
+          out.skip.unrecognized = (out.skip.unrecognized || 0) + 1;
+          const hit = out.unrecognizedTop.find((x) => x.label === label);
+          if (hit) hit.count += 1;
+          else out.unrecognizedTop.push({ label, count: 1, ts: row.ts });
+        } else {
+          out.skip.other = (out.skip.other || 0) + 1;
+        }
+      }
+    }
+    out.unrecognizedTop.sort((a, b) => b.count - a.count);
+    out.unrecognizedTop = out.unrecognizedTop.slice(0, 12);
+  } catch (e) {
+    out.error = e.message;
+  }
+  return out;
+}
+
 function noDisturbAudit(entry) {
   try {
     const file = path.join(PROFILE.dataRoot, 'audit-log', 'no-disturb.jsonl');
@@ -14631,6 +14676,13 @@ function handleApi(req, res) {
   // 免打扰模块：GET /api/no-disturb（读全部开关状态）
   if (req.method === 'GET' && p === '/api/no-disturb') {
     return json(res, 200, { ok: true, switches: readNoDisturbState() });
+  }
+
+  // 免打扰模块：GET /api/no-disturb-coverage（放行覆盖率：点了什么 / 漏了什么）
+  // 机主原话「好多都不能放行」，需要一个能直接看的口径：最近 7 天点了多少、按类型分布，
+  // 以及被判定为「认不出」的按钮文案 TOP 榜 —— 下一版照着补白名单，不再靠猜。
+  if (req.method === 'GET' && p === '/api/no-disturb-coverage') {
+    return json(res, 200, { ok: true, ...readNoDisturbCoverage(7) });
   }
 
   // 免打扰模块：POST /api/no-disturb-set { name, enabled }
