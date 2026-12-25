@@ -2852,6 +2852,7 @@ function flushLogBuffer(sync) {
   if (!LOG_BUFFER.length) return;
   const chunk = LOG_BUFFER.join('');
   LOG_BUFFER.length = 0;
+  noteActivity('log-flush:' + chunk.length + 'B');
   try {
     rotateLogsIfNeeded();
     if (sync) fs.appendFileSync(logFile(DATA_DIR), chunk);
@@ -6813,6 +6814,7 @@ async function injectWidget(reason, executionContextId) {
   if (!cdp.connected) {
     return Promise.reject(new Error('CDP 未连接，无法注入组件'));
   }
+  noteActivity('inject:' + reason);
   // 防御闸与发现/选页共用归属规则，既隔离兄弟客户端，也尊重自定义安装目录绑定。
   if (cdp.targetUrl) {
     const target = { type: 'page', url: cdp.targetUrl, title: cdp.targetTitle || '', description: cdp.targetDescription || '' };
@@ -6959,6 +6961,7 @@ function ndTickOnce() {
   if (!cdp.connected || !cdp.ws || cdp.ws.readyState !== 1) return;
   ndTick.calls += 1;
   ndTick.lastAt = Date.now();
+  noteActivity('ndTick');
   cdpSend('Runtime.evaluate', { expression: buildNdScanExpr(), returnByValue: true })
     .then((r) => {
       const v = (r && r.result && r.result.value) || '';
@@ -6999,18 +7002,46 @@ function stopNdTick() {
 // 09:27 出现一次「17900 在监听但 /api/status 3 秒不回」的单发告警，事后复测 19–44ms 正常。
 // 单发不可复现的卡顿，靠猜没有意义，先把证据量起来：每秒拍一次定时器漂移，
 // 超过 1000ms 记日志，并把 last/max/samples 暴露到 /api/status 的 loopLag。
-const loopLag = { last: 0, max: 0, maxAt: 0, samples: 0, over1s: 0 };
+// 1.15.29：卡顿归因。之前只知道卡了多久、不知道卡之前正在干什么，
+// 只能靠猜（打包/部署/实时扫描）。加一条轻量活动环（最近 24 条，各 80 字），
+// 卡顿日志里直接带上「卡前最近 6 个动作 + 当时的 ndTick/cdp/heap 现场」。
+const ACTIVITY_RING = [];
+let ACTIVITY_SEQ = 0;
+function noteActivity(name) {
+  try {
+    ACTIVITY_SEQ += 1;
+    ACTIVITY_RING.push({ n: ACTIVITY_SEQ, t: Date.now(), name: String(name).slice(0, 80) });
+    if (ACTIVITY_RING.length > 24) ACTIVITY_RING.shift();
+  } catch (_) {}
+}
+function recentActivity(now, count) {
+  return ACTIVITY_RING.slice(-(count || 6))
+    .map((a) => `${a.name}@-${Math.max(0, now - a.t)}ms`)
+    .join(' | ');
+}
+const loopLag = { last: 0, max: 0, maxAt: 0, samples: 0, over1s: 0, suspended: 0, busy: 0 };
 let loopLagPrev = Date.now();
+let loopLagCpuPrev = process.cpuUsage();
 const loopLagTimer = setInterval(() => {
   const now = Date.now();
   const drift = now - loopLagPrev - 1000;
+  const cpuNow = process.cpuUsage(loopLagCpuPrev);
+  loopLagCpuPrev = process.cpuUsage();
+  const cpuMs = Math.round((cpuNow.user + cpuNow.system) / 1000);
   loopLagPrev = now;
   loopLag.samples += 1;
   loopLag.last = drift > 0 ? drift : 0;
   if (drift > loopLag.max) { loopLag.max = drift; loopLag.maxAt = now; }
   if (drift > 1000) {
     loopLag.over1s += 1;
-    log(`[loop-lag] 事件循环卡顿 ${drift}ms（第 ${loopLag.over1s} 次）`);
+    const heapMb = Math.round(process.memoryUsage().heapUsed / 1048576);
+    let tick = 'n/a';
+    try { tick = `${ndTick.calls}/${ndTick.ok}/busy:${ndTick.busy}/nohook:${ndTick.noHook}/err:${ndTick.err}`; } catch (_) {}
+    const logBuf = (typeof LOG_BUFFER !== 'undefined' && LOG_BUFFER) ? LOG_BUFFER.length : -1;
+// 1.15.30：区分「进程被挂起」（cpu 几乎没走）与「自己忙」（cpu 接近卡顿时长）。
+    // 前者是系统/杀软/休眠级问题，代码侧只能缓解；后者才轮到自己优化。
+    if (cpuMs <= 200) loopLag.suspended += 1; else loopLag.busy += 1;
+    log(`[loop-lag] 事件循环卡顿 ${drift}ms（第 ${loopLag.over1s} 次） cpu=${cpuMs}ms ${cpuMs <= 200 ? '疑似被挂起' : '自身忙'} heap=${heapMb}MB logBuf=${logBuf} ndTick=${tick} recent=[${recentActivity(now, 6)}]`);
   }
 }, 1000);
 if (loopLagTimer.unref) loopLagTimer.unref();
@@ -15072,6 +15103,9 @@ function handleApi(req, res) {
         maxAt: loopLag.maxAt,
         samples: loopLag.samples,
         over1s: loopLag.over1s,
+        recent: recentActivity(Date.now(), 6),
+        suspended: loopLag.suspended,
+        busy: loopLag.busy,
       },
     };
     if (authenticated) {
@@ -15306,6 +15340,9 @@ function handleApi(req, res) {
         maxAt: loopLag.maxAt,
         samples: loopLag.samples,
         over1s: loopLag.over1s,
+        recent: recentActivity(Date.now(), 6),
+        suspended: loopLag.suspended,
+        busy: loopLag.busy,
       },
     });
   }
@@ -18581,6 +18618,7 @@ try { setInterval(() => { try { checkClientStartup(); } catch (_) {} }, 60000); 
 
 function startServer() {
   const server = http.createServer((req, res) => {
+    noteActivity('http:' + String(req.url || '').split('?')[0].slice(0, 40));
     if (req.url.startsWith('/api/')) return handleApi(req, res);
     // 官方背景图静态服务：/wallpapers/<name>（供面板「主题」页缩略图预览）
     if (req.method === 'GET' && /^\/wallpapers\//.test(req.url)) {
