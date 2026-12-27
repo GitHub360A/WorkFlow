@@ -1823,7 +1823,85 @@ function classifyNoDisturbApprovalCandidate(input) {
   var structuredHit = value.hasDeny === true && value.hasOnce === true && Number(value.buttonCount || 0) >= 2 && Number(value.buttonCount || 0) <= ND_MAX_DECISION_BUTTONS;
   return keywordHit || structuredHit ? kind : null;
 }
-// [no-disturb-labels:end]
+/* ── 「二选一许可卡」的肯定项判定（1.15.32）──
+ * 机主原话：「有个权限未自动放行」「怎么这么多权限未放行」。
+ * 实测卡：「是否把草稿同步到云端？ 1 同步 / 2 拒绝」
+ * 选项既不是「允许…」（不进 once/session 白名单），也没有「（推荐）」标记
+ * （不进推荐项分支），两头都不沾 → 永远落进 unrecognized，永远不动。
+ * 判据改成「结构签名 + 肯定动词」，不再靠加白名单：
+ *   · 卡片 2~12 个选项；
+ *   · 组内至少一项是纯否定（拒绝/取消/暂不/否/Deny/Cancel/Not now）；
+ *   · 非否定项恰好只有一项 —— 这就是二选一许可卡的形状，多选一律不猜；
+ *   · 候选项以肯定动词开头（同步/授权/允许/同意/继续/启用/开启/执行/运行/安装/更新/连接/登录/开始/好/可以/重试）；
+ *   · 上下文确实在问人（？/是否/需要确认/请选择…）；
+ *   · 硬红线（删除/清空/卸载/格式化/重置/注销/退出/提权/外发/部署/发布/扣费/支付）一律不点。
+ */
+var ND_DENY_LABELS = /^(拒绝|取消|暂不|暂不处理|暂不部署|暂不执行|稍后|稍后处理|稍后再试|否|不同意|不用了|不必了|跳过|Deny|Cancel|Not now|No|Skip)$/i;
+var ND_AFFIRM_VERBS = /^(同步|授权|允许|同意|确认|继续|启用|开启|应用|执行|运行|安装|更新|升级|修复|连接|登录|开始|是|好|可以|没问题|重试|Sync|Allow|Approve|Agree|Continue|Enable|Start|Connect|Login|Install|Update|Repair|Retry|Yes|OK)/i;
+var ND_HARD_BLOCK_LABELS = /删除|清空|卸载|格式化|重置|注销|退出登录|完全访问|提权|确认开启|发送|上传|导出|外发|公开|分享|部署|发布|提交|扣费|支付|付款|转账/i;
+var ND_HARD_BLOCK_CONTEXT = /删除|清空|卸载|格式化|重置|注销|退出登录|完全访问|提权|确认开启|外发|发送凭证|上传凭据|扣费|支付|付款|转账|密钥|密码/i;
+var ND_ASK_CONTEXT = /[?？]|是否|要不要|需要确认|需要你确认|需要你的确认|确认允许|请选择|询问规则/i;
+var ND_MAX_OPTION_LABEL = 24;
+var ND_SLOW_SCAN_MS = 800; // 单拍超过这个数就自动降频（实测出现过 7969ms 的全页扫描）
+function ndStripOptionIndex(label) {
+  return String(label == null ? '' : label).trim().replace(/^\d+\s*[.、)）]?\s*/, '').trim();
+}
+function classifyNoDisturbAffirmativeCandidate(input) {
+  var value = input || {};
+  var label = ndStripOptionIndex(value.label);
+  if (!label || label.length > ND_MAX_OPTION_LABEL) return null;
+  if (value.disabled || value.ariaDisabled) return null;
+  var count = Number(value.buttonCount || 0);
+  if (count < 2 || count > ND_MAX_DECISION_BUTTONS) return null;
+  if (ND_DENY_LABELS.test(label)) return null;
+  if (ND_HARD_BLOCK_LABELS.test(label)) return null;
+  if (!ND_AFFIRM_VERBS.test(label)) return null;
+  var group = [];
+  var raw = value.groupLabels || [];
+  for (var i = 0; i < raw.length; i++) {
+    var g = ndStripOptionIndex(raw[i]);
+    if (g) group.push(g);
+  }
+  if (group.length < count) return null; // 选项文案没取全 → 不敢判
+  var pos = [];
+  var hasDeny = false;
+  for (var j = 0; j < group.length; j++) {
+    if (ND_DENY_LABELS.test(group[j])) hasDeny = true;
+    else pos.push(group[j]);
+  }
+  if (!hasDeny) return null;     // 组内没有否定项，就不是许可卡
+  if (pos.length !== 1) return null; // 肯定项不唯一，不猜
+  if (pos[0] !== label) return null;
+  var context = String(value.context || '').slice(0, 700);
+  if (value.creditSeen || ND_CREDIT_HINTS.test(context)) return null;
+  if (ND_HARD_BLOCK_CONTEXT.test(context)) return null;
+  if (!ND_ASK_CONTEXT.test(context)) return null;
+  return 'affirmative';
+}
+// 卡片结构签名：2~12 个选项、文案都短、至少一个纯否定项。用于审计降噪，也用于肯定项判定前置。
+// 注意：本函数在 labels 锚点（外层作用域），而 ND_OPTION_SELECTOR / ndOptionLabel 定义在内层，
+// 因此这里必须自包含（自带选择器 + 自带取文案），否则一调用就 ReferenceError、扫描静默停摆。
+// 选择器与内层 ND_OPTION_SELECTOR 必须一致，单测 no-disturb-approval 会逐字比对。
+var ND_SIG_OPTION_SELECTOR = 'button,[class*="_optionItem_"],[role="option"],[role="button"]';
+function ndDecisionBoxSignature(box) {
+  if (!box || !box.querySelectorAll) return null;
+  var opts = box.querySelectorAll(ND_SIG_OPTION_SELECTOR);
+  var count = opts ? opts.length : 0;
+  if (count < 2 || count > ND_MAX_DECISION_BUTTONS) return null;
+  var labels = [];
+  var deny = 0;
+  var allShort = true;
+  for (var i = 0; i < count; i++) {
+    var raw = opts[i];
+    var l = ndStripOptionIndex(String(raw.textContent || '').replace(/\s+/g, ' ').trim());
+    if (!l) { allShort = false; break; }
+    labels.push(l);
+    if (l.length > ND_MAX_OPTION_LABEL) allShort = false;
+    if (ND_DENY_LABELS.test(l)) deny += 1;
+  }
+  if (!allShort || deny < 1) return null;
+  return { count: count, labels: labels, deny: deny };
+}// [no-disturb-labels:end]
 
 function isSessionMonitorInProgress(snapshot) {
   return !!(snapshot && (snapshot.busy || snapshot.blocked || snapshot.hydrating));
@@ -17382,7 +17460,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndScanRoots = [];
     // 自检出口：把「观察者到底挂没挂上、上次扫描/同步是何时、失败原因」暴露给 CDP 取证。
     // 面板上「授权没自动放行」时先看这里，不用再猜。
-    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, scans: 0, unrecognized: 0, unrecognizedLast: '', lastScanMs: 0, maxScanMs: 0, fullScans: 0, queuedScans: 0, idleSkips: 0 };
+    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, affirmative: 0, scans: 0, unrecognized: 0, unrecognizedLast: '', lastScanMs: 0, maxScanMs: 0, fullScans: 0, queuedScans: 0, idleSkips: 0 };
     try {
       window.__wbsNdDebug = function () { return ndDebugState; };
     } catch (_) {}
@@ -17391,6 +17469,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndSyncTimer = null; // 免打扰状态周期同步（确保外部/其它会话改动后观察者自动收敛）
     var ndRecommendedEnabled = true; // 「选项题自动选推荐项」：默认开（机主要的就是无人值守），可在面板关掉
     var ndCommandsEnabled = true;    // 「命令执行」：关掉后「允许执行/允许运行」类放行一律不点
+var ndAffirmativeEnabled = true;  // 「二选一许可卡的肯定项」：默认开（跟着 autoApprove 走）
     // 开关定义：id/配置名/确认弹窗文案（开启时弹窗，红字确认）
     var ND_DEFS = [
       {
@@ -17652,6 +17731,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       else stopNoDisturbAutoApprove();
       ndRecommendedEnabled = switches.autoRecommended === undefined ? true : !!switches.autoRecommended;
       ndCommandsEnabled = switches.commands === undefined ? true : !!switches.commands;
+      ndAffirmativeEnabled = switches.autoApprove === undefined ? true : !!switches.autoApprove;
     }
 
     /* ———— 持续会话 · 会话异常中断（Auto-Continue 监控，macOS only）————
@@ -20266,6 +20346,57 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       return { kind: null, context: text };
     }
+    // 二选一许可卡（1.15.32）：沿祖先找「结构签名成立」的容器，再判肯定项。
+    // 1.15.33：判断「这张卡刚刚已经被我们自动点过」。
+    // 现场证据：18:34:58 同一秒里既有 choose-affirmative:同步（真点了），又有 unrecognized:同步 / 拒绝（又记一条漏），
+    // 机主看到的就是「明明放行了还说没放行」。点过的卡必须从 skip / unrecognized 两边都摘出去。
+    function ndGroupAutoDone(button) {
+      var box = button;
+      for (var depth = 0; depth < 6 && box; depth++) {
+        box = box.parentElement;
+        if (!box || !box.querySelectorAll) break;
+        var opts = box.querySelectorAll(ND_OPTION_SELECTOR);
+        var n = opts ? opts.length : 0;
+        if (n < 2 || n > ND_MAX_DECISION_BUTTONS) continue;
+        for (var i = 0; i < n; i++) {
+          if (opts[i].getAttribute && opts[i].getAttribute('data-nd-auto') === '1') return true;
+        }
+      }
+      return false;
+    }
+
+    function ndAffirmativeFor(button) {
+      var box = button;
+      var text = '';
+      var creditSeen = false;
+      for (var depth = 0; depth < 8 && box; depth++) {
+        box = box.parentElement;
+        if (!box) break;
+        var sig = ndDecisionBoxSignature(box);
+        if (!sig) {
+          var over = box.querySelectorAll ? box.querySelectorAll(ND_OPTION_SELECTOR).length : 0;
+          if (over > ND_MAX_DECISION_BUTTONS) break;
+          continue;
+        }
+        var cur = ndBoxText(box);
+        text = cur;
+        if (ND_CREDIT_PATTERN.test(cur)) creditSeen = true;
+        var kind = (typeof classifyNoDisturbAffirmativeCandidate === 'function')
+          ? classifyNoDisturbAffirmativeCandidate({
+            label: ndOptionLabel(button),
+            groupLabels: sig.labels,
+            context: cur,
+            buttonCount: sig.count,
+            creditSeen: creditSeen,
+            disabled: button.disabled,
+            ariaDisabled: button.getAttribute('aria-disabled') === 'true',
+          })
+          : null;
+        if (kind) return { kind: kind, context: cur };
+      }
+      return { kind: null, context: text };
+    }
+
     function scanNoDisturbApproval() {
       var doc = (window && window.document) || document;
       if (!doc) return;
@@ -20315,9 +20446,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 continue;
               }
             }
+            // 二选一许可卡（1.15.32）：既不是「允许…」也没有「（推荐）」的卡，按结构签名 + 肯定动词判。
+            if (ndAffirmativeEnabled) {
+              var affSel = ndAffirmativeFor(b);
+              if (affSel && affSel.kind) {
+                b.setAttribute('data-nd-auto', '1');
+                ndDebugState.clicks += 1;
+                ndDebugState.affirmative += 1;
+                toNdAudit('choose-affirmative', t);
+                try { if (b.click) b.click(); } catch (e) {}
+                continue;
+              }
+            }
+            // 1.15.33：这张卡刚刚被自动点过，就不要再记「未放行」，否则统计里同一条既算放行又算漏。
+            if (ndGroupAutoDone(b)) continue;
+
             // 看起来像授权/允许、但我们没点：留下一条 skip 审计（同文案 10 分钟只记一次）。
             // 拒绝类选项（暂不授权/拒绝/取消）不记，否则一张卡会记成「两个 skip」，反而误导。
-            if (/允许|授权|approve|Allow/i.test(t) && !/拒绝|暂不|取消|Deny|Cancel/i.test(t) && String(approval.context || '').length > 0) {
+            if (t.length <= ND_MAX_OPTION_LABEL && /允许|授权|approve|Allow/i.test(t) && !/拒绝|暂不|取消|Deny|Cancel/i.test(t) && String(approval.context || '').length > 0) {
               var skipKey = t.slice(0, 60) + '|' + String(b.className || '').slice(0, 40);
               var nowTs = Date.now();
               if (!ndSkipAuditSeen[skipKey] || nowTs - ndSkipAuditSeen[skipKey] > 600000) {
@@ -20365,10 +20511,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               var hasAllowLike = groupLabels.some(function (x) {
                 return /^(允许|始终允许|同意|同意授权|Allow|Yes|批准)/i.test(x.replace(/^\d+\s*/, ''));
               });
-              if (looksLikeAsk && !allDenyish && !hasAllowLike) {
+              // 1.15.32 降噪：只有「结构签名成立」的容器才算决策卡（2~12 项、文案都短、含纯否定项）。
+              // 历史噪声 747 条就是聊天消息行被当成卡（文案里恰好含「授权」），330 条是侧边栏按钮。
+              var unSig = ndDecisionBoxSignature(ownBox);
+              // 1.15.34：这个按钮本身是纯否定项（拒绝/取消/暂不/稍后）→ 本就不该点，
+              // 记进「未放行」只会让统计虚高，直接跳过。
+              var selfDeny = ND_DENY_LABELS.test(ndStripOptionIndex(ndOptionLabel(b)));
+              if (unSig && looksLikeAsk && !allDenyish && !hasAllowLike && !selfDeny) {
+                // 1.15.34：同一张卡在同一页面会话里只记一行。原来 10 分钟到期就重记，
+                // 一张挂着没人回答的卡能把榜单刷成 213 条同一文案，机主看到就是「这么多都没放行」。
                 var uKey = 'u|' + ownText.slice(0, 80);
                 var uNow = Date.now();
-                if (!ndSkipAuditSeen[uKey] || uNow - ndSkipAuditSeen[uKey] > 600000) {
+                if (!ndSkipAuditSeen[uKey]) {
                   ndSkipAuditSeen[uKey] = uNow;
                   ndDebugState.unrecognized = (ndDebugState.unrecognized || 0) + 1;
                   ndDebugState.unrecognizedLast = groupJoin.slice(0, 90);
@@ -20394,6 +20548,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var t1 = (window.performance && performance.now) ? performance.now() : Date.now();
       ndDebugState.lastScanMs = Math.round((t1 - t0) * 10) / 10;
       if (!(ndDebugState.maxScanMs > ndDebugState.lastScanMs)) ndDebugState.maxScanMs = ndDebugState.lastScanMs;
+      // 自适应降频（1.15.32）：单拍超过 800ms 就把空闲全页间隔翻倍（上限 60 秒），
+      // 实测出现过 7969ms 的单拍全页扫描，一次就够把页面卡住。
+      if (ndDebugState.lastScanMs > ND_SLOW_SCAN_MS && ND_FULL_SCAN_IDLE_MS < 60000) {
+        ND_FULL_SCAN_IDLE_MS = Math.min(60000, ND_FULL_SCAN_IDLE_MS * 2);
+        ndDebugState.idleIntervalMs = ND_FULL_SCAN_IDLE_MS;
+      }
     }
     function toNdAudit(kind, matched) {
       // skip = 看起来像授权但没点（决策题/扣费/外发等），必须单独记成 skip，

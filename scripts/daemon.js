@@ -10565,7 +10565,9 @@ function readNoDisturbCoverage(days) {
   const span = Math.max(1, Math.min(90, Number(days) || 7));
   const file = path.join(PROFILE.dataRoot, 'audit-log', 'no-disturb.jsonl');
   const since = Date.now() - span * 24 * 3600 * 1000;
-  const out = { days: span, file, exists: false, total: 0, approve: {}, skip: {}, unrecognizedTop: [], lastApproveAt: '' };
+  // 1.15.33：把「聊天消息行被当成按钮」这类噪声从分母里摘出去单列，否则机主看到的永远是「上千条未放行」。
+  // 判据很硬：决策卡选项文案 ≤24 字（ND_MAX_OPTION_LABEL），聊天整句远长于此；只做归类、不删原始行。
+  const out = { days: span, file, exists: false, total: 0, rawTotal: 0, noiseTotal: 0, noiseTop: [], approve: {}, skip: {}, unrecognizedTop: [], lastApproveAt: '' };
   try {
     if (!fs.existsSync(file)) return out;
     out.exists = true;
@@ -10576,9 +10578,20 @@ function readNoDisturbCoverage(days) {
       try { row = JSON.parse(raw); } catch (_) { continue; }
       const ts = Date.parse(row.ts || '');
       if (!Number.isFinite(ts) || ts < since) continue;
-      out.total += 1;
+      out.rawTotal += 1;
       const action = String(row.action || '');
       const matched = String(row.matched || '');
+      // 噪声判定：只有 skip 才可能是噪声（auto-approve 一定是我们真点过的）。
+      var noiseText = action === 'skip' ? matched.replace(/^unrecognized:/, '').trim() : '';
+      if (noiseText && noiseText.length > 28) {
+        out.noiseTotal += 1;
+        const nk = noiseText.slice(0, 60);
+        const nh = out.noiseTop.find((x) => x.label === nk);
+        if (nh) nh.count += 1;
+        else out.noiseTop.push({ label: nk, count: 1, ts: row.ts });
+        continue;
+      }
+      out.total += 1;
       if (action === 'auto-approve') {
         const kind = matched.split(':')[0] || 'once';
         out.approve[kind] = (out.approve[kind] || 0) + 1;
@@ -10597,6 +10610,13 @@ function readNoDisturbCoverage(days) {
     }
     out.unrecognizedTop.sort((a, b) => b.count - a.count);
     out.unrecognizedTop = out.unrecognizedTop.slice(0, 12);
+    out.noiseTop.sort((a, b) => b.count - a.count);
+    out.noiseTop = out.noiseTop.slice(0, 8);
+    // 放行率：只在「真实事件」上算，分母不含噪声。
+    var approved = 0;
+    Object.keys(out.approve).forEach(function (k) { approved += out.approve[k] || 0; });
+    out.approvedTotal = approved;
+    out.approveRate = out.total > 0 ? Number((approved / out.total).toFixed(4)) : null;
   } catch (e) {
     out.error = e.message;
   }
