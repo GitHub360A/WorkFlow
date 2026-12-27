@@ -1885,6 +1885,8 @@ function classifyNoDisturbAffirmativeCandidate(input) {
 var ND_SIG_OPTION_SELECTOR = 'button,[class*="_optionItem_"],[role="option"],[role="button"]';
 function ndDecisionBoxSignature(box) {
   if (!box || !box.querySelectorAll) return null;
+  // 1.15.35 护栏：测试夹具（#nd-u1 / #nd-u2 / data-nd-fixture）不是官方卡，绝不能算成放行。
+  try { if (box.closest && box.closest('[id^="nd-"],[data-nd-fixture]')) return null; } catch (e) {}
   var opts = box.querySelectorAll(ND_SIG_OPTION_SELECTOR);
   var count = opts ? opts.length : 0;
   if (count < 2 || count > ND_MAX_DECISION_BUTTONS) return null;
@@ -17460,7 +17462,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var ndScanRoots = [];
     // 自检出口：把「观察者到底挂没挂上、上次扫描/同步是何时、失败原因」暴露给 CDP 取证。
     // 面板上「授权没自动放行」时先看这里，不用再猜。
-    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, affirmative: 0, scans: 0, unrecognized: 0, unrecognizedLast: '', lastScanMs: 0, maxScanMs: 0, fullScans: 0, queuedScans: 0, idleSkips: 0 };
+    var ndDebugState = { observer: false, lastScanAt: '', lastSyncAt: '', lastSyncError: '', switches: null, clicks: 0, skips: 0, picked: 0, realClicks: 0, clickStale: 0, affirmative: 0, scans: 0, unrecognized: 0, unrecognizedLast: '', lastScanMs: 0, maxScanMs: 0, fullScans: 0, queuedScans: 0, idleSkips: 0 };
     try {
       window.__wbsNdDebug = function () { return ndDebugState; };
     } catch (_) {}
@@ -20397,6 +20399,55 @@ var ndAffirmativeEnabled = true;  // 「二选一许可卡的肯定项」：默�
       return { kind: null, context: text };
     }
 
+    // ── 真实点击（1.15.35）──
+    // 现场真相（18:55 取证）：页面上那张「是否把草稿同步到云端？1同步/2拒绝」根本不是官方卡，
+    // 是测试脚本塞进来的 #nd-u1 假夹具（洋红边框 + fixed 定位 + 按钮零事件），所以点了永远不消失；
+    // 而旧代码用 b.click() 合成事件也不会让官方卡生效（官方拒 isTrusted=false，daemon 里早有注释）。
+    // 现在统一走 daemon 的 CDP 真实鼠标点击，并且点完必须复核「卡是不是真的没了」——没消失就撤标记、
+    // 退避重试、记一条 clickStale；这条计数进关于页自检，避免「以为点了其实没点」再被当成已放行。
+    var ndRealClickAt = {};
+    function ndClickPoint(el) {
+      try {
+        var r = el.getBoundingClientRect();
+        if (!r || r.width < 2 || r.height < 2) return null;
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      } catch (e) { return null; }
+    }
+    function ndRealClick(el, kind, label) {
+      if (!el) return false;
+      var key = String(kind || 'nd') + '|' + String(label || '').slice(0, 40);
+      var now = Date.now();
+      if (ndRealClickAt[key] && now < ndRealClickAt[key]) return false;
+      var pt = ndClickPoint(el);
+      if (!pt) return false;
+      ndRealClickAt[key] = now + 8000;
+      el.setAttribute('data-nd-auto', '1');
+      ndDebugState.realClicks = (ndDebugState.realClicks || 0) + 1;
+      var finish = function (ok) {
+        if (ok === false) {
+          try { el.removeAttribute('data-nd-auto'); } catch (e) {}
+          ndRealClickAt[key] = 0;
+          ndDebugState.clickStale = (ndDebugState.clickStale || 0) + 1;
+          return;
+        }
+        // 点了但卡还在 = 官方没认（或点到遮挡层）：撤标记、拉长退避、记 stale，绝不假装已放行。
+        setTimeout(function () {
+          try {
+            var r = el.getBoundingClientRect();
+            if (el.isConnected && r && r.width >= 2) {
+              el.removeAttribute('data-nd-auto');
+              ndRealClickAt[key] = Date.now() + 120000;
+              ndDebugState.clickStale = (ndDebugState.clickStale || 0) + 1;
+              ndDebugState.clickStaleLast = String(label || '').slice(0, 40);
+            }
+          } catch (e) {}
+        }, 2600);
+      };
+      var pr = acCdpClick(pt.x, pt.y);
+      if (pr && pr.then) pr.then(finish); else finish(true);
+      return true;
+    }
+
     function scanNoDisturbApproval() {
       var doc = (window && window.document) || document;
       if (!doc) return;
@@ -20442,7 +20493,7 @@ var ndAffirmativeEnabled = true;  // 「二选一许可卡的肯定项」：默�
                 ndDebugState.clicks += 1;
                 ndDebugState.picked += 1;
                 toNdAudit('choose-recommended', t);
-                try { if (b.click) b.click(); } catch (e) {}
+                ndRealClick(b, 'nd', t);
                 continue;
               }
             }
@@ -20454,7 +20505,7 @@ var ndAffirmativeEnabled = true;  // 「二选一许可卡的肯定项」：默�
                 ndDebugState.clicks += 1;
                 ndDebugState.affirmative += 1;
                 toNdAudit('choose-affirmative', t);
-                try { if (b.click) b.click(); } catch (e) {}
+                ndRealClick(b, 'nd', t);
                 continue;
               }
             }
@@ -20541,7 +20592,7 @@ var ndAffirmativeEnabled = true;  // 「二选一许可卡的肯定项」：默�
             acMonitorLog(sessionId, 'approval-clicked', { kind: approval.kind, source: 'dom' });
           }
           toNdAudit(approval.kind, t);
-          try { if (b.click) b.click(); } catch (e) {}
+          ndRealClick(b, 'nd', t);
         }
       }
       // 单拍耗时留证：机主问「为什么加载慢」时，先看这个数（未优化前 108 按钮页面约 56ms/拍）。
